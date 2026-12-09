@@ -3,8 +3,9 @@ using System;
 namespace SsmsHelper.Core.Metadata;
 
 /// <summary>
-/// Schema-qualified object name. Equality ignores case, matching the default SQL Server
-/// collations; case-sensitive databases are rare enough not to justify the complexity.
+/// Schema-qualified object name. Equality ignores case to match the default SQL Server
+/// collations; schema snapshots separately track differently cased catalog names so callers
+/// can avoid unsafe joins on case-sensitive databases.
 /// </summary>
 public sealed record TableName(string Schema, string Name)
 {

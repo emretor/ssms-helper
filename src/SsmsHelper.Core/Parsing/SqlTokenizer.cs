@@ -49,7 +49,15 @@ public static class SqlTokenizer
     public static IReadOnlyList<SqlToken> Tokenize(string text) => Tokenize(text, text.Length);
 
     /// <summary>Tokenizes text[0..end). A token that would cross <paramref name="end"/> is cut there.</summary>
-    public static IReadOnlyList<SqlToken> Tokenize(string text, int end)
+    public static IReadOnlyList<SqlToken> Tokenize(string text, int end) => Tokenize(text, 0, end, int.MaxValue);
+
+    internal static SqlToken? NextToken(string text, int start, int end)
+    {
+        var tokens = Tokenize(text, start, end, 1);
+        return tokens.Count == 0 ? null : tokens[0];
+    }
+
+    private static IReadOnlyList<SqlToken> Tokenize(string text, int offset, int end, int limit)
     {
         if (end > text.Length)
         {
@@ -57,8 +65,8 @@ public static class SqlTokenizer
         }
 
         var tokens = new List<SqlToken>();
-        var i = 0;
-        while (i < end)
+        var i = offset;
+        while (i < end && tokens.Count < limit)
         {
             var c = text[i];
             var next = i + 1 < end ? text[i + 1] : '\0';

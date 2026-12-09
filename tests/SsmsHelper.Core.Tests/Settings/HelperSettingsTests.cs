@@ -5,10 +5,12 @@ namespace SsmsHelper.Core.Tests.Settings;
 public class HelperSettingsTests
 {
     [Fact]
-    public void Defaults_HaveEverythingOn_AndThirtyMinuteCache()
+    public void Defaults_KeepAutomaticAliasesAndJoinInsertionOff_AndThirtyMinuteCache()
     {
         var settings = HelperSettings.Default;
         Assert.True(settings.CompletionList);
+        Assert.False(settings.AutoTableAliases);
+        Assert.False(settings.AutoInsertJoinConditions);
         Assert.True(settings.CopyAsInsert);
         Assert.True(settings.CloseQuotes);
         Assert.True(settings.ClauseKeywords);
@@ -33,7 +35,7 @@ public class HelperSettingsTests
     [Fact]
     public void RoundTrips()
     {
-        var settings = new HelperSettings { CompletionList = false, Snippets = false, ExecHelper = false, ScriptObject = false, CopyAsInsert = false, ClauseKeywords = false, CloseQuotes = false, WhereSafetyCheck = false, RefreshWithIntelliSense = false, ReloadAfterDdl = false, SchemaCacheMinutes = 90 };
+        var settings = new HelperSettings { CompletionList = false, AutoTableAliases = true, AutoInsertJoinConditions = true, Snippets = false, ExecHelper = false, ScriptObject = false, CopyAsInsert = false, ClauseKeywords = false, CloseQuotes = false, WhereSafetyCheck = false, RefreshWithIntelliSense = false, ReloadAfterDdl = false, SchemaCacheMinutes = 90 };
         var values = settings.ToValues();
         Assert.Equal(settings, HelperSettings.FromValues(name => values.TryGetValue(name, out var v) ? v : null));
     }

@@ -20,6 +20,12 @@ public sealed record HelperSettings
     /// <summary>Our completion list: tables after FROM, columns after SET / WHERE, keywords after SELECT *.</summary>
     public bool CompletionList { get; init; } = true;
 
+    /// <summary>Append a unique alias when accepting a table or view in FROM or JOIN.</summary>
+    public bool AutoTableAliases { get; init; }
+
+    /// <summary>Insert the sole foreign-key condition when a JOIN table is picked and gets an automatic alias.</summary>
+    public bool AutoInsertJoinConditions { get; init; }
+
     /// <summary>Tab expands snippet shortcuts such as ssf.</summary>
     public bool Snippets { get; init; } = true;
 
@@ -68,6 +74,8 @@ public sealed record HelperSettings
     public IReadOnlyDictionary<string, string> ToValues() => new Dictionary<string, string>
     {
         [nameof(CompletionList)] = Format(CompletionList),
+        [nameof(AutoTableAliases)] = Format(AutoTableAliases),
+        [nameof(AutoInsertJoinConditions)] = Format(AutoInsertJoinConditions),
         [nameof(Snippets)] = Format(Snippets),
         [nameof(JoinAutoOpen)] = Format(JoinAutoOpen),
         [nameof(InsertHelper)] = Format(InsertHelper),
@@ -87,6 +95,8 @@ public sealed record HelperSettings
     public static HelperSettings FromValues(Func<string, string?> get) => new HelperSettings
     {
         CompletionList = ReadBool(get, nameof(CompletionList), Default.CompletionList),
+        AutoTableAliases = ReadBool(get, nameof(AutoTableAliases), Default.AutoTableAliases),
+        AutoInsertJoinConditions = ReadBool(get, nameof(AutoInsertJoinConditions), Default.AutoInsertJoinConditions),
         Snippets = ReadBool(get, nameof(Snippets), Default.Snippets),
         JoinAutoOpen = ReadBool(get, nameof(JoinAutoOpen), Default.JoinAutoOpen),
         InsertHelper = ReadBool(get, nameof(InsertHelper), Default.InsertHelper),

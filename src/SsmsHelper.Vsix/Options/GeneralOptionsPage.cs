@@ -20,6 +20,18 @@ public sealed class GeneralOptionsPage : DialogPage
     public bool CompletionList { get; set; } = true;
 
     [Category(Helpers)]
+    [DisplayName("Automatically generate table aliases")]
+    [Description("Add a unique alias when you pick a table or view in FROM or JOIN. Needs the SSMS Helper completion list.")]
+    [DefaultValue(false)]
+    public bool AutoTableAliases { get; set; }
+
+    [Category(Helpers)]
+    [DisplayName("Automatically insert unambiguous JOIN conditions")]
+    [Description("When a JOIN table or view gets an automatic alias, insert ON if exactly one distinct foreign-key condition matches.")]
+    [DefaultValue(false)]
+    public bool AutoInsertJoinConditions { get; set; }
+
+    [Category(Helpers)]
     [DisplayName("Keyword list for the next clause")]
     [Description("Typing a word where a keyword comes next lists the keywords: gr gives GROUP BY after a table, or gives OR / ORDER BY after a condition, li gives LIKE after a column. Needs the completion list.")]
     [DefaultValue(true)]
@@ -102,6 +114,8 @@ public sealed class GeneralOptionsPage : DialogPage
         ThreadHelper.ThrowIfNotOnUIThread();
         var settings = SettingsStore.Current;
         CompletionList = settings.CompletionList;
+        AutoTableAliases = settings.AutoTableAliases;
+        AutoInsertJoinConditions = settings.AutoInsertJoinConditions;
         Snippets = settings.Snippets;
         JoinAutoOpen = settings.JoinAutoOpen;
         InsertHelper = settings.InsertHelper;
@@ -123,6 +137,8 @@ public sealed class GeneralOptionsPage : DialogPage
         SettingsStore.Save(new HelperSettings
         {
             CompletionList = CompletionList,
+            AutoTableAliases = AutoTableAliases,
+            AutoInsertJoinConditions = AutoInsertJoinConditions,
             Snippets = Snippets,
             JoinAutoOpen = JoinAutoOpen,
             InsertHelper = InsertHelper,

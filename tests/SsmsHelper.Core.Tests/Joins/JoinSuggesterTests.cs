@@ -60,6 +60,14 @@ public class JoinSuggesterTests
     }
 
     [Fact]
+    public async Task CaseDistinctAliases_ArePreservedAsSeparateForeignKeySuggestions()
+    {
+        Assert.Equal(
+            new[] { "o.CustomerId = C.CustomerId", "o.CustomerId = c.CustomerId" },
+            await Conditions("FROM Customers c CROSS JOIN Customers C JOIN Orders o ON |"));
+    }
+
+    [Fact]
     public async Task NearestTable_ComesFirst()
     {
         Assert.Equal(
@@ -74,13 +82,14 @@ public class JoinSuggesterTests
     }
 
     [Fact]
-    public async Task SameTableNameInTwoSchemas_UsesFullNames()
+    public async Task SameExposedNameInTwoSchemasRequiresAnAlias()
     {
         var sample = SampleSchema.Shop().Column(7, 2, "Region", "nvarchar");
 
+        Assert.Empty(await Conditions("FROM sales.Customers JOIN dbo.Customers ON |", sample));
         Assert.Equal(
-            new[] { "dbo.Customers.CustomerId = sales.Customers.CustomerId" },
-            await Conditions("FROM sales.Customers JOIN dbo.Customers ON |", sample));
+            new[] { "Customers.CustomerId = archived.CustomerId" },
+            await Conditions("FROM sales.Customers AS archived JOIN dbo.Customers ON |", sample));
     }
 
     [Fact]

@@ -33,11 +33,45 @@ public class CompletionContextAnalyzerTests
     }
 
     [Theory]
+    [InlineData("SELECT * FROM\ndbo.SalesOrders so,", "")]
+    [InlineData("SELECT * FROM\ndbo.SalesOrders so, ", "salesorderli")]
+    [InlineData("SELECT * FROM dbo.SalesOrders so, ", "dbo.SalesOrderLi")]
+    [InlineData("SELECT * FROM dbo.Orders o JOIN dbo.Customers c ON o.CustomerId = c.Id, ", "dbo.")]
+    [InlineData("SELECT * FROM dbo.Orders WITH (NOLOCK), ", "cust")]
+    [InlineData("SELECT * FROM (SELECT * FROM dbo.Orders o, ", "cust")]
+    [InlineData("SELECT * FROM dbo.SalesOrders so, JOIN (SELECT * FROM ", "dbo.salesor")]
+    public void Objects_AfterFromListSeparator(string prefix, string partial)
+    {
+        Assert.Equal(CompletionContext.Of(CompletionKind.Objects, prefix.Length), Analyze(prefix + partial + "|"));
+    }
+
+    [Theory]
+    [InlineData("SELECT OrderId, Cu| FROM dbo.Orders")]
+    [InlineData("SELECT * FROM dbo.Orders ORDER BY OrderId, Cu|")]
+    [InlineData("SELECT * FROM dbo.Orders WHERE OrderId IN (1, Cu|)")]
+    [InlineData("SELECT TRIM('X' FROM Name, |) FROM dbo.Orders")]
+    [InlineData("SELECT * FROM dbo.Orders o JOIN dbo.Customers c ON COALESCE(o.CustomerId, Cu|) = c.Id")]
+    [InlineData("DELETE FROM dbo.Orders OUTPUT deleted.OrderId, Cu|")]
+    public void CommasOutsideFromDoNotStartObjectCompletion(string text)
+    {
+        Assert.NotEqual(CompletionKind.Objects, Analyze(text)?.Kind);
+    }
+
+    [Theory]
     [InlineData("EXEC |", 5)]
     [InlineData("EXECUTE dbo.Get|", 8)]
     public void Procedures(string text, int replaceStart)
     {
         Assert.Equal(CompletionContext.Of(CompletionKind.Procedures, replaceStart), Analyze(text));
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM OtherDb.dbo.|")]
+    [InlineData("SELECT * FROM [OtherDb].[dbo].[Ord|")]
+    [InlineData("EXEC OtherDb.dbo.Get|")]
+    public void OtherDatabaseObjectNamesAreLeftToNativeCompletion(string text)
+    {
+        Assert.Null(Analyze(text));
     }
 
     [Theory]
