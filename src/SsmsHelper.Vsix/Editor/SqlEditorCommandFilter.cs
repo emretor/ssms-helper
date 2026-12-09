@@ -100,6 +100,15 @@ internal sealed class SqlEditorCommandFilter : IOleCommandTarget
                 return VSConstants.S_OK;
             }
 
+            if (settings.CompletionList && key is EditorKey.Return or EditorKey.Tab)
+            {
+                SafeInvoke(() =>
+                {
+                    _intelliSense.DismissNativeCompletion();
+                    return true;
+                });
+            }
+
             if (settings.InsertHelper && InsertKeyRules.BeforeKey(key, shiftOnly) is { } insertLayout && SafeInvoke(() => Inserts.TryTrigger(insertLayout)))
             {
                 return VSConstants.S_OK;
@@ -181,6 +190,11 @@ internal sealed class SqlEditorCommandFilter : IOleCommandTarget
 
                 // With our completion list on, it shows the join conditions (SSM-40); this popup is the fallback.
                 Joins.PostprocessCommand(key, typed, settings.JoinAutoOpen && !settings.CompletionList);
+                if (settings.CompletionList && typed is '.' or ',')
+                {
+                    _intelliSense.OpenObjectCompletionAfterPunctuation(_view, typed.Value);
+                }
+
                 return true;
             });
         }

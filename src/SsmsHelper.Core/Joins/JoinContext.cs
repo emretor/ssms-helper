@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SsmsHelper.Core.Parsing;
 
 namespace SsmsHelper.Core.Joins;
 
@@ -17,7 +18,21 @@ public sealed record TableReference(
     string FullText,
     string? AliasText,
     bool IsJoined,
-    bool IsDerived);
+    bool IsDerived)
+{
+    internal string ExposedName
+    {
+        get
+        {
+            if (AliasText is not { Length: > 0 } alias)
+            {
+                return Name;
+            }
+
+            return alias[0] is '[' or '"' ? SqlTokenizer.Tokenize(alias)[0].Value : alias;
+        }
+    }
+}
 
 public enum JoinContextKind
 {
@@ -39,4 +54,17 @@ public sealed record JoinContext(
     IReadOnlyList<TableReference> Previous,
     int ReplaceStart,
     string FilterText,
-    string Prefix);
+    string Prefix)
+{
+    internal CommaJoinOperands? CommaOperands { get; init; }
+
+    // Keep every operand in Previous for binding checks. Alias completion looks up metadata only for these sources.
+    internal ISet<TableReference>? CatalogOperands { get; init; }
+}
+
+public sealed record JoinCommaEdit(int Position, string Replacement);
+
+internal sealed record CommaJoinOperands(IReadOnlyList<JoinCommaEdit> Edits, IReadOnlyDictionary<TableReference, int> EditCounts)
+{
+    public int EditsRequired(TableReference reference) => EditCounts.TryGetValue(reference, out var count) ? count : 0;
+}

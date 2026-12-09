@@ -1,9 +1,10 @@
 # SSMS Helper features
 
-What every feature does, how to trigger it, and what to expect. Version 0.13.27, SSMS 22 (SSMS 21: separate
+What every feature does, how to trigger it, and what to expect. Version 0.13.36, SSMS 22 (SSMS 21: separate
 package `SsmsHelper.Ssms21.vsix`, best effort).
 
 - [Completion list](#completion-list)
+- [Automatic table aliases](#automatic-table-aliases)
 - [Snippets](#snippets)
 - [JOIN helper](#join-helper)
 - [INSERT helper](#insert-helper)
@@ -34,7 +35,7 @@ type). It opens **right after the space**, without Ctrl+J:
 
 | You type | The list shows |
 |---|---|
-| `FROM ` / `JOIN ` / `INSERT INTO ` / `UPDATE ` / `DELETE FROM ` | Tables, then views, then table-valued functions, with schema (`dbo.Orders`). No roles, schemas or system objects |
+| `FROM ` / a comma between FROM sources / `JOIN ` / `INSERT INTO ` / `UPDATE ` / `DELETE FROM ` | Tables, then views, then table-valued functions, with schema (`dbo.Orders`). No roles, schemas or system objects |
 | `TRUNCATE TABLE ` / `DROP TABLE ` / `DROP TABLE IF EXISTS ` / `ALTER TABLE ` / `MERGE ` / `MERGE INTO ` / `USING ` (in a MERGE) | The same list. Not after `CREATE TABLE ` (a new name) |
 | `EXEC ` | Stored procedures |
 | `UPDATE dbo.Orders SET ` (and after each `, ` in the SET list) | The columns you can update: no identity, computed or rowversion columns |
@@ -87,6 +88,11 @@ Enter at the end of a line is still a new line):
   `JOIN dbo.Customers o` (also `[dbo].[Orders]`, `Shop.dbo.Orders`, `Shop..Orders`).
 - **Only the text left of the caret filters**: with the caret at the start of a name the list shows everything;
   in `dbo.Or|ders` it filters by `dbo.Or`.
+- **Optional brackets in object names** give the same matches while you type. `dbo.Sa`, `dbo.[Sa`, and `[dbo].[Sa`
+  can all find `dbo.SalesOrders` and `dbo.[Sales Orders]`. A dot inside brackets belongs to that name part.
+- **Typing a schema qualifier** such as `dbo.` opens the object list where a table or procedure name belongs.
+  Table names also complete in an unfinished subquery such as `JOIN (SELECT * FROM dbo.Or`.
+  Three-part and four-part object names use native SSMS completion.
 - **The list closes** as soon as nothing matches what you typed. **Ctrl+Space** or **Ctrl+J** there shows a single
   **No suggestions** line instead of nothing (`SELECT * FROM dbo.Nope`, Ctrl+Space). Enter, Tab or Esc closes it and
   changes nothing (Enter still starts a new line, Tab still indents); typing on closes it too.
@@ -107,6 +113,67 @@ Enter at the end of a line is still a new line):
   and then opens by itself, as long as you have not typed or moved meanwhile. The status bar then says
   `schema for ... loaded.`
 - Turn it off under [Options](#options) (**Completion list**) to get SSMS's list everywhere.
+
+## Automatic table aliases
+
+Turn on **Automatically generate table aliases** under **Tools > Options > SSMS Helper > General > Helpers**.
+The option is off by default and applies immediately when saved. It uses the SSMS Helper completion list.
+
+1. Type `ssf` and press **Tab**. Pick **dbo.CustomerAddresses** with **Enter** or **Tab** to insert the table and `ca`.
+2. On the next line, type `ij` and press **Tab**. Pick **dbo.Customers** to insert the table and `c`.
+3. With the default JOIN settings, the foreign-key picker opens under the completed table name. Press **Enter**
+   or **Tab** to insert the selected `ON` condition.
+
+```sql
+SELECT *
+FROM dbo.CustomerAddresses ca
+INNER JOIN dbo.Customers c ON c.Id = ca.CustomerId
+```
+
+- Table and view picks after `FROM`, a comma between FROM sources, or any JOIN type support aliases.
+  A comma or `CROSS JOIN` gets an alias and proceeds without an `ON` condition.
+- Aliases use lowercase initials from the object name. `[Sales].[dbo].[Order Details]` gives `od`,
+  `APIClients` gives `ac`, and `CUSTOMER_ADDRESSES` gives `ca`. Aliases already in the query are compared
+  case-insensitively. A self-join can use `c`, `c2` and `c3`. Reserved keywords also get a numeric suffix.
+- An existing alias, including one written with `AS`, is preserved. Completion also keeps the unaliased table name
+  when the query already uses that name as a qualifier, as in `SELECT Customers.Id FROM dbo.Customers`.
+  Subqueries avoid aliases visible from enclosing queries. Undo removes the table pick and its generated alias together.
+- Selecting an object can also add its alias when the typed name ends in an unfinished bracketed identifier that
+  the pick replaces in full. Picks inside `MERGE` use ordinary completion to preserve correlated names.
+- Completion keeps its usual behavior for write targets, table-valued functions, and sources whose alias
+  placement or scope is unclear, such as a temporal table source, an `OPENQUERY` rowset or a parenthesized JOIN group.
+  Alias analysis is limited to 65,536 characters of the containing statement. An existing `ON` clause, table hints,
+  or a right-nested JOIN following the picked name keeps its existing JOIN condition.
+
+### Automatic JOIN conditions
+
+Enable **Automatically insert unambiguous JOIN conditions** in the same **Helpers** category. The option
+is off by default and requires automatic table aliases. If a JOIN table pick has exactly one distinct
+foreign-key condition, **Enter** or **Tab** inserts the table, alias and `ON` condition together. One undo
+reverts the whole pick. For example, picking `dbo.Orders` gives:
+
+```sql
+SELECT * FROM dbo.Customers c
+JOIN dbo.Orders o ON o.CustomerId = c.Id
+```
+
+Duplicate foreign keys that yield the same condition count once. Conditions referring to case-distinct aliases
+remain separate choices. When completing a JOIN after a comma-separated
+table in a SELECT, a foreign key can match a table earlier in the list. If the chosen condition needs that
+earlier table, the helper converts the intervening commas to `CROSS JOIN` in the same edit so the table is in scope.
+It only crosses separators where existing join operands can stay intact. Automatic insertion requires two-part
+`schema.table` names found in the cached catalog and earlier joins in the same source to have their required
+`ON` clauses. A preceding `USE` in the script leaves the database
+context to SQL Server and skips automatic insertion. `CROSS JOIN` and joins with an existing `ON` clause also skip
+automatic condition insertion.
+
+If several foreign-key conditions match, the automatic alias popup lets you choose when **JOIN list opens
+automatically** is on. The popup labels choices that will add `CROSS JOIN`. Name-based guesses are shown for
+tables already in scope for the `ON` clause, and are computed when the picker is needed.
+
+Automatic insertion is skipped if distinct names in the cached catalog differ only by letter case.
+When two sources expose the same table name, add an alias to distinguish them before requesting a JOIN condition.
+This also applies to same-named tables in different schemas or databases.
 
 ## Snippets
 
@@ -206,6 +273,8 @@ SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON |
 - Enter or Tab picks, Esc closes, as everywhere in the completion list.
 
 With the completion list off, the separate JOIN list below opens instead (conditions only).
+The same popup opens immediately after a [generated JOIN alias](#automatic-table-aliases) when automatic opening
+is on and the table pick leaves suggestions for the JOIN condition. Moving away from the condition closes the popup.
 
 ### Keys while the list is open
 
@@ -554,6 +623,8 @@ This changes every row. Run anyway?
 | Setting | Default | What it switches |
 |---|---|---|
 | Completion list | On | Our list after `FROM ` / `JOIN ` / `INTO ` / `UPDATE ` / `EXEC ` / `TRUNCATE TABLE ` / `MERGE `, `SET `, `WHERE ` / `HAVING ` / `ORDER BY ` / `GROUP BY `, the SELECT list (with a FROM), `SELECT * `. Off: SSMS's list everywhere |
+| Automatically generate table aliases | Off | Add a unique alias to a table or view picked from the completion list after `FROM` or `JOIN` |
+| Automatically insert unambiguous JOIN conditions | Off | Include `ON` in a JOIN table pick with an automatic alias and exactly one distinct foreign-key condition |
 | Snippets | On | Tab expands `ssf`, `ii`, `upd`, `df`, `bt`, ... |
 | JOIN list opens automatically | On | The join conditions after `JOIN table alias ` and `ON ` (in the completion list, or the JOIN list when that is off). Off: use the Suggest Join command or Ctrl+J |
 | INSERT helper | On | Tab / Shift+Enter / IntelliSense pick after `INSERT INTO table` |

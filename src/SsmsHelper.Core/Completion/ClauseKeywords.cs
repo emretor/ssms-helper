@@ -93,12 +93,12 @@ internal static class ClauseKeywords
         var start = CompletionContextAnalyzer.StatementStart(tokens, anchor + 1);
 
         // "FROM dbo.Orders o |", "JOIN dbo.Customers c |", "FROM dbo.Orders |" (the word may be its alias).
-        foreach (var (reference, end) in TableSources.Collect(tokens, start, anchor + 1))
+        foreach (var source in TableSources.Collect(tokens, start, anchor + 1))
         {
-            if (end == anchor)
+            if (source.End == anchor)
             {
-                soft = reference.AliasText is null && !a.IsPunctuation(')');
-                return reference.IsJoined ? AfterJoinTable : AfterTable;
+                soft = source.Reference.AliasText is null && !a.IsPunctuation(')');
+                return source.Reference.IsJoined && !TableSources.IsCrossJoin(tokens, source.Start) ? AfterJoinTable : AfterTable;
             }
         }
 

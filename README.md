@@ -11,6 +11,7 @@ stays as fast as SSMS without the extension.
 | Feature | What you type | What you get |
 |---|---|---|
 | **Completion list** | `FROM `, `JOIN `, `WHERE `, `SET `, `ORDER BY `, `EXEC `, `USE ` ... | A clean list of the tables, columns, procedures or databases that fit, right after the space |
+| **Automatic table aliases** | Pick a table or view after `FROM` or `JOIN` | `dbo.CustomerAddresses ca`, then FK suggestions as soon as you pick a table for an `INNER JOIN` |
 | **Next-clause keywords** | `FROM dbo.Orders o gr`, `WHERE o.Id = 1 o`, `WHERE o.Name li` | `GROUP BY`, `OR` / `ORDER BY`, `LIKE` and the other keywords that fit there |
 | **Snippets** | `ssf` + Tab | `SELECT * FROM `, plus `st100`, `stl`, `scf`, `ii`, `upd`, `df`, `cte`, `bt`, `ij`, `lj`, `ob`, `gb`, `ifs`, `cp` |
 | **JOIN helper** | `JOIN dbo.Orders o ` | The `ON` conditions from foreign keys (and name-based guesses when there are none) |
@@ -26,6 +27,10 @@ stays as fast as SSMS without the extension.
 
 Wherever a helper writes code, **Tab** gives the wide form (one item per line) and **Shift+Enter** the compact one.
 Every helper can be turned off under **Tools > Options > SSMS Helper**.
+
+Enable **Automatically generate table aliases** under **Tools > Options > SSMS Helper > General > Helpers**.
+Also enable **Automatically insert unambiguous JOIN conditions** to insert the `ON` clause when a JOIN pick has
+exactly one foreign-key condition. Both options are off by default. See the [examples](docs/FEATURES.md#automatic-table-aliases).
 
 **[docs/FEATURES.md](docs/FEATURES.md) describes every feature in detail: keys, rules, examples, status bar
 messages and limitations.**

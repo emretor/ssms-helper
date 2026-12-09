@@ -56,6 +56,7 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
 {
     internal const string GroupProperty = "SsmsHelper.Group";
     internal const string TierProperty = "SsmsHelper.Tier";
+    internal const string TableSchemaProperty = "SsmsHelper.TableSchema";
 
     /// <summary>Optional words (ASC / DESC): soft-selected until something is typed, so Enter still starts a new line.</summary>
     internal const string OptionalProperty = "SsmsHelper.Optional";
@@ -153,7 +154,8 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
         {
             if (SchemaService.Databases.TryGet(key.Server) is null)
             {
-                OpenWhenLoaded($"the database list of {key.Server}", () => SchemaService.Databases.GetAsync(key.Server), triggerLocation);
+                OpenWhenLoaded($"the database list of {key.Server}", () => SchemaService.Databases.GetAsync(key.Server),
+                    triggerLocation, trigger.Reason);
                 return CompletionStartData.DoesNotParticipateInCompletion;
             }
 
@@ -164,7 +166,8 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
         if (schema is null)
         {
             // An empty list waiting for the load gets dropped by the editor; open it once the schema is there.
-            OpenWhenLoaded($"schema for {key}", () => SchemaService.Cache.GetAsync(key), triggerLocation);
+            OpenWhenLoaded($"schema for {key}", () => SchemaService.Cache.GetAsync(key),
+                triggerLocation, trigger.Reason);
             return CompletionStartData.DoesNotParticipateInCompletion;
         }
 
@@ -293,7 +296,8 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
     /// Waits for the first load (a database's schema, a server's database list) in the background, then opens the
     /// list at the caret if it is still where the list was asked for (nothing typed or moved meanwhile).
     /// </summary>
-    private void OpenWhenLoaded(string what, Func<Task> load, SnapshotPoint triggerLocation)
+    private void OpenWhenLoaded(string what, Func<Task> load, SnapshotPoint triggerLocation,
+        CompletionTriggerReason triggerReason)
     {
         // Within the retry wait after a failure the task is already faulted: show only the error, not "loading" too,
         // which would flicker on every key.
@@ -328,16 +332,17 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
                 return;
             }
 
-            Open(_broker, _view);
+            Open(_broker, _view, triggerReason);
         }, "Opening the completion list after the schema loaded");
     }
 
     /// <summary>Asks for a list at the caret, as Ctrl+J would; the sources decide whether they have one there.</summary>
-    internal static void Open(IAsyncCompletionBroker broker, ITextView view)
+    internal static void Open(IAsyncCompletionBroker broker, ITextView view,
+        CompletionTriggerReason reason = CompletionTriggerReason.Invoke)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         var caret = view.Caret.Position.BufferPosition;
-        var trigger = new CompletionTrigger(CompletionTriggerReason.Invoke, caret.Snapshot);
+        var trigger = new CompletionTrigger(reason, caret.Snapshot);
         broker.TriggerCompletion(view, trigger, caret, CancellationToken.None)?.OpenOrUpdate(trigger, caret, CancellationToken.None);
     }
 
@@ -353,12 +358,12 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
         var builder = ImmutableArray.CreateBuilder<CompletionItem>(schema.Tables.Count + schema.TableFunctions.Count);
         foreach (var table in schema.Tables.Where(t => !t.IsView).OrderBy(t => t.Name, NameOrder.Instance))
         {
-            builder.Add(Item(Quote(table.Name), TableIcon, string.Empty, group: 0));
+            builder.Add(Item(Quote(table.Name), TableIcon, string.Empty, group: 0, tableSchema: schema));
         }
 
         foreach (var view in schema.Tables.Where(t => t.IsView).OrderBy(t => t.Name, NameOrder.Instance))
         {
-            builder.Add(Item(Quote(view.Name), ViewIcon, "view", group: 1));
+            builder.Add(Item(Quote(view.Name), ViewIcon, "view", group: 1, tableSchema: schema));
         }
 
         foreach (var function in schema.TableFunctions.OrderBy(f => f, NameOrder.Instance))
@@ -470,12 +475,18 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
     }
 
     /// <param name="insertPrefix">Written before the text on a pick ("ON "), not shown and not matched.</param>
-    private CompletionItem Item(string text, ImageElement icon, string suffix, int group, int tier = 0, string insertPrefix = "")
+    private CompletionItem Item(string text, ImageElement icon, string suffix, int group, int tier = 0, string insertPrefix = "",
+        DatabaseSchema? tableSchema = null)
     {
         var item = new CompletionItem(text, this, icon, ImmutableArray<CompletionFilter>.Empty, suffix, insertPrefix + text, text, text,
             ImmutableArray<ImageElement>.Empty);
         item.Properties.AddProperty(GroupProperty, group);
         item.Properties.AddProperty(TierProperty, tier);
+        if (tableSchema is not null)
+        {
+            item.Properties.AddProperty(TableSchemaProperty, tableSchema);
+        }
+
         return item;
     }
 

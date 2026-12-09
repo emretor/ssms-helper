@@ -38,6 +38,9 @@ internal sealed class SqlEditorViewListener : IVsTextViewCreationListener
     [Import(AllowDefault = true)]
     internal IAsyncCompletionBroker? AsyncCompletionBroker { get; set; }
 
+    [Import(AllowDefault = true)]
+    internal IIntellisenseSessionStackMapService? IntelliSenseSessionStacks { get; set; }
+
     // Catalog is shared by all views. User-defined snippets (SSM-16) will replace it at runtime.
     internal static SnippetExpander Expander { get; set; } = new(SnippetCatalog.Default);
 
@@ -59,7 +62,7 @@ internal sealed class SqlEditorViewListener : IVsTextViewCreationListener
                 ActivityLog.TryLogInformation(Log.Source, $"Attached to SQL editor: {description}");
             }
 
-            var intelliSense = new IntelliSenseSessions(CompletionBroker, AsyncCompletionBroker);
+            var intelliSense = new IntelliSenseSessions(view, CompletionBroker, AsyncCompletionBroker, IntelliSenseSessionStacks);
             var joins = new JoinSuggestionController(view, intelliSense);
             var inserts = new InsertHelperController(view, intelliSense);
             var stars = new StarExpansionController(view, intelliSense);
@@ -68,6 +71,7 @@ internal sealed class SqlEditorViewListener : IVsTextViewCreationListener
             if (textViewAdapter.AddCommandFilter(filter, out var next) == Microsoft.VisualStudio.VSConstants.S_OK)
             {
                 filter.Next = next;
+                view.Properties[typeof(IntelliSenseSessions)] = intelliSense;
                 view.Properties[typeof(SqlEditorCommandFilter)] = filter;
                 view.Properties[typeof(JoinSuggestionController)] = joins;
                 view.Properties[typeof(InsertHelperController)] = inserts;
