@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SsmsHelper.Core.Joins;
+using SsmsHelper.Core.Parsing;
 
 namespace SsmsHelper.Core.Editor;
 
@@ -68,9 +69,17 @@ public static class JoinPopupRules
         context is { Kind: JoinContextKind.AfterOn } ||
         context is { Kind: JoinContextKind.AfterJoinTarget, Target.AliasText: not null };
 
-    /// <summary>The popup stays open while the caret is still in the same ON condition it was opened for.</summary>
-    public static bool KeepsOpen(JoinContext? current, JoinContext? opened) =>
-        current is not null && opened is not null && current.Kind == opened.Kind && current.ReplaceStart == opened.ReplaceStart;
+    /// <summary>Whether the edited condition is still the contiguous name the popup can complete.</summary>
+    public static bool IsFilterText(string text)
+    {
+        if (text.Length == 0)
+        {
+            return true;
+        }
+
+        var tokens = SqlTokenizer.Tokenize(text);
+        return tokens.Count > 0 && tokens[0].Start == 0 && JoinContextAnalyzer.IsPartialName(tokens, text.Length);
+    }
 
     /// <summary>Suggestions whose condition contains the typed text, ignoring case; all of them when nothing is typed.</summary>
     public static IReadOnlyList<JoinSuggestion> Filter(IReadOnlyList<JoinSuggestion> suggestions, string filter) =>

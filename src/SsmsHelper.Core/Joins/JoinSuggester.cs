@@ -17,52 +17,101 @@ public enum JoinSuggestionKind
 
 /// <param name="Condition">Join condition, e.g. "o.CustomerId = c.CustomerId".</param>
 /// <param name="Description">Foreign key name, or why the columns were matched.</param>
-public sealed record JoinSuggestion(string Condition, string Description, JoinSuggestionKind Kind);
+public sealed record JoinSuggestion(string Condition, string Description, JoinSuggestionKind Kind,
+    IReadOnlyList<JoinCommaEdit>? CommaEdits = null);
 
 /// <summary>Builds ranked join conditions between the table being joined and the tables before it.</summary>
 public static class JoinSuggester
 {
-    public static IReadOnlyList<JoinSuggestion> Suggest(JoinContext context, DatabaseSchema schema, string defaultSchema = "dbo")
+    public static IReadOnlyList<JoinSuggestion> Suggest(JoinContext context, DatabaseSchema schema, string defaultSchema = "dbo") =>
+        HasConflictingExposedNames(context.Previous.Append(context.Target))
+            ? Array.Empty<JoinSuggestion>()
+            : DistinctConditions(EnumerateSuggestions(context, schema, defaultSchema, includeGuesses: true)).ToList();
+
+    /// <summary>Checks for a single distinct foreign-key condition after the caller validates the FROM sources.</summary>
+    internal static JoinSuggestion? FindOnlyForeignKey(JoinContext context, DatabaseSchema schema, string defaultSchema = "dbo")
+    {
+        if (schema.HasTableNameCollisions)
+        {
+            return null;
+        }
+
+        using var keys = DistinctConditions(EnumerateSuggestions(context, schema, defaultSchema, includeGuesses: false)).GetEnumerator();
+        if (!keys.MoveNext())
+        {
+            return null;
+        }
+
+        var first = keys.Current;
+        return keys.MoveNext() ? null : first;
+    }
+
+    private static IEnumerable<JoinSuggestion> EnumerateSuggestions(JoinContext context, DatabaseSchema schema, string defaultSchema,
+        bool includeGuesses)
     {
         var target = Resolve(context.Target, schema, defaultSchema);
         if (target is null)
         {
-            return Array.Empty<JoinSuggestion>();
+            yield break;
         }
 
-        var all = context.Previous.Concat(new[] { context.Target }).ToList();
-        var targetQualifier = Qualifier(context.Target, all);
-
-        // Nearest table first: "FROM a JOIN b JOIN c ON" most often joins c to b.
-        var others = context.Previous
-            .Reverse()
-            .Select(reference => (Reference: reference, Table: Resolve(reference, schema, defaultSchema)))
-            .Where(o => o.Table is not null)
-            .ToList();
-
-        var foreignKeys = new List<JoinSuggestion>();
-        var guesses = new List<JoinSuggestion>();
-        foreach (var (reference, table) in others)
+        var targetQualifier = context.Target.AliasText ?? context.Target.NameText;
+        var guesses = includeGuesses ? new List<JoinSuggestion>() : null;
+        for (var i = context.Previous.Count - 1; i >= 0; i--)
         {
-            var otherQualifier = Qualifier(reference, all);
-            var keys = schema.ForeignKeysBetween(target.Name, table!.Name);
-            if (keys.Count > 0)
+            var reference = context.Previous[i];
+            if (context.CatalogOperands?.Contains(reference) == false ||
+                Resolve(reference, schema, defaultSchema) is not { } table)
             {
-                foreach (var fk in keys)
+                continue;
+            }
+
+            var commaCount = context.CommaOperands?.EditsRequired(reference) ?? 0;
+            using var keys = schema.EnumerateForeignKeysBetween(target.Name, table.Name).GetEnumerator();
+            var hasForeignKey = keys.MoveNext();
+            if (!hasForeignKey && (guesses is null || commaCount != 0))
+            {
+                continue;
+            }
+
+            var otherQualifier = reference.AliasText ?? reference.NameText;
+
+            if (!hasForeignKey)
+            {
+                guesses!.AddRange(FromNames(target, table, targetQualifier, otherQualifier));
+                continue;
+            }
+
+            var edits = commaCount == 0 ? null : context.CommaOperands!.Edits.Take(commaCount).ToArray();
+            do
+            {
+                foreach (var suggestion in FromForeignKey(keys.Current, target, table, targetQualifier, otherQualifier, edits))
                 {
-                    foreignKeys.AddRange(FromForeignKey(fk, target, table, targetQualifier, otherQualifier));
+                    yield return suggestion;
                 }
             }
-            else
-            {
-                guesses.AddRange(FromNames(target, table, targetQualifier, otherQualifier));
-            }
+            while (keys.MoveNext());
         }
 
-        return foreignKeys.Concat(guesses)
-            .GroupBy(s => s.Condition, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.First())
-            .ToList();
+        if (guesses is not null)
+        {
+            foreach (var guess in guesses)
+            {
+                yield return guess;
+            }
+        }
+    }
+
+    private static IEnumerable<JoinSuggestion> DistinctConditions(IEnumerable<JoinSuggestion> suggestions)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var suggestion in suggestions)
+        {
+            if (seen.Add(suggestion.Condition))
+            {
+                yield return suggestion;
+            }
+        }
     }
 
     /// <summary>
@@ -77,10 +126,43 @@ public static class JoinSuggester
             .Where(r => schema.FindTable(r.Schema, r.Name, defaultSchema) is null)
             .ToList();
 
-    internal static TableInfo? Resolve(TableReference reference, DatabaseSchema schema, string defaultSchema) =>
-        reference.IsDerived || reference.Name.Length == 0 || reference.Name.StartsWith("#", StringComparison.Ordinal)
-            ? null
-            : schema.FindTable(reference.Schema, reference.Name, defaultSchema);
+    internal static TableInfo? Resolve(TableReference reference, DatabaseSchema schema, string defaultSchema)
+    {
+        if (reference.IsDerived || reference.Name.Length == 0 || reference.Name.StartsWith("#", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var table = schema.FindTable(reference.Schema, reference.Name, defaultSchema);
+        return table is not null && !schema.IsTableNameCollision(table.Name) ? table : null;
+    }
+
+    internal static bool HasConflictingExposedNames(IEnumerable<TableReference> sources)
+    {
+        var unaliasedByName = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var aliases = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var reference in sources)
+        {
+            var name = reference.ExposedName;
+            if (name.Length == 0)
+            {
+                continue;
+            }
+
+            // Explicit aliases can differ only by case. An unaliased source exposes its bare table name,
+            // and adding a schema or database qualification does not resolve a conflicting exposed name.
+            var unaliased = reference.AliasText is null;
+            if ((unaliasedByName.TryGetValue(name, out var previouslyUnaliased) && (unaliased || previouslyUnaliased)) ||
+                (!unaliased && !aliases.Add(name)))
+            {
+                return true;
+            }
+
+            unaliasedByName[name] = unaliased;
+        }
+
+        return false;
+    }
 
     /// <summary>Alias if any; otherwise the table name, or the full name when the bare name is ambiguous.</summary>
     internal static string Qualifier(TableReference reference, IReadOnlyList<TableReference> all)
@@ -94,7 +176,8 @@ public static class JoinSuggester
         return sameName > 1 ? reference.FullText : reference.NameText;
     }
 
-    private static IEnumerable<JoinSuggestion> FromForeignKey(ForeignKeyInfo fk, TableInfo target, TableInfo other, string targetQualifier, string otherQualifier)
+    private static IEnumerable<JoinSuggestion> FromForeignKey(ForeignKeyInfo fk, TableInfo target, TableInfo other,
+        string targetQualifier, string otherQualifier, IReadOnlyList<JoinCommaEdit>? edits)
     {
         var selfReference = fk.Table.Equals(fk.ReferencedTable);
 
@@ -104,7 +187,7 @@ public static class JoinSuggester
             yield return new JoinSuggestion(
                 Condition(fk.Columns.Select(c => (c.Column, c.ReferencedColumn)), targetQualifier, otherQualifier),
                 fk.Name,
-                JoinSuggestionKind.ForeignKey);
+                JoinSuggestionKind.ForeignKey, edits);
         }
 
         // Target is referenced: c.CustomerId = o.CustomerId. Both directions apply to a self-reference.
@@ -113,7 +196,7 @@ public static class JoinSuggester
             yield return new JoinSuggestion(
                 Condition(fk.Columns.Select(c => (c.ReferencedColumn, c.Column)), targetQualifier, otherQualifier),
                 fk.Name,
-                JoinSuggestionKind.ForeignKey);
+                JoinSuggestionKind.ForeignKey, edits);
         }
     }
 

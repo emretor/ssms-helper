@@ -13,6 +13,15 @@ public class JoinContextAnalyzerTests
 
     private static string Describe(TableReference r) => r.AliasText is null ? r.FullText : $"{r.FullText} {r.AliasText}";
 
+    [Theory]
+    [InlineData("SELECT * FROM dbo.Customers c LEFT JOIN dbo.Orders o | INNER JOIN dbo.Payments p ON p.OrderId = o.Id ON c.Id = o.CustomerId")]
+    [InlineData("SELECT * FROM dbo.Customers c LEFT JOIN dbo.Orders o | /* hint */ INNER MERGE JOIN dbo.Payments p ON p.OrderId = o.Id ON c.Id = o.CustomerId")]
+    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o | ON o.CustomerId = c.Id")]
+    public void DoesNotOfferAnotherOnBeforeExistingJoinSyntax(string query)
+    {
+        Assert.Null(Analyze(query));
+    }
+
     [Fact]
     public void AfterOn_WithSpace()
     {
@@ -73,6 +82,8 @@ public class JoinContextAnalyzerTests
     [InlineData("FROM Customers c JOIN Orders o ON o.CustomerId = c.CustomerId |")]
     [InlineData("FROM Customers c JOIN Orders o WHERE |")]
     [InlineData("FROM Customers c JOIN (SELECT 1 AS x) d ON |")]                // derived target
+    [InlineData("FROM Customers c CROSS JOIN Orders o|")]
+    [InlineData("FROM Customers c CROSS JOIN Orders o |")]
     [InlineData("FROM Customers c JOIN Orders o ON 'x|")]                       // inside a string
     [InlineData("-- FROM Customers c JOIN Orders o ON |")]                      // inside a comment
     public void NoContext(string marked)
@@ -93,12 +104,12 @@ public class JoinContextAnalyzerTests
     }
 
     [Fact]
-    public void CommaJoins_HintsAndDerivedTables_AreTracked()
+    public void OnConditionOnlySeesTheJoinedTreeAfterTheLastComma()
     {
-        var context = Analyze("FROM a WITH (NOLOCK), b AS bb, (SELECT 1 AS x) d JOIN c ON |")!;
+        var context = Analyze("FROM a WITH (NOLOCK), b AS bb JOIN (SELECT 1 AS x) d ON 1 = 1 JOIN c ON |")!;
 
-        Assert.Equal(new[] { "a", "b bb", " d" }, context.Previous.Select(Describe));
-        Assert.True(context.Previous[2].IsDerived);
+        Assert.Equal(new[] { "b bb", " d" }, context.Previous.Select(Describe));
+        Assert.True(context.Previous[1].IsDerived);
         Assert.Equal("c", context.Target.Name);
     }
 

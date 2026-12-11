@@ -5,8 +5,10 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
 using SsmsHelper.Connections;
+using SsmsHelper.Core.Completion;
 using SsmsHelper.Core.Editor;
 using SsmsHelper.Core.Joins;
+using SsmsHelper.Core.Metadata;
 using SsmsHelper.Options;
 using Task = System.Threading.Tasks.Task;
 
@@ -15,8 +17,8 @@ namespace SsmsHelper.Editor;
 /// <summary>
 /// Shows foreign-key based join conditions for one SQL editor. Opens automatically when the user
 /// types a space after "JOIN table alias" (the suggestion then includes "ON ") or after "JOIN table [alias] ON",
-/// or on demand through Tools > SSMS Helper > Suggest Join. With the completion list on, the conditions are in that
-/// list instead (SqlCompletionSource, SSM-40) and this popup is not used: SSMS's own list could open on top of it.
+/// on an automatic alias commit, or on demand through Tools > SSMS Helper > Suggest Join. With the completion list on,
+/// typing normally opens the conditions in that list (SqlCompletionSource, SSM-40).
 /// </summary>
 internal sealed class JoinSuggestionController
 {
@@ -25,6 +27,7 @@ internal sealed class JoinSuggestionController
     private SuggestionPopup? _popup;
     private JoinContext? _context;
     private IReadOnlyList<JoinSuggestion> _suggestions = Array.Empty<JoinSuggestion>();
+    private SnapshotPoint _filterEnd;
     private int _request;
 
     public JoinSuggestionController(IWpfTextView view, IntelliSenseSessions intelliSense)
@@ -33,16 +36,52 @@ internal sealed class JoinSuggestionController
         _intelliSense = intelliSense;
         _view.Caret.PositionChanged += OnCaretPositionChanged;
         _view.LostAggregateFocus += OnLostFocus;
-        _view.LayoutChanged += OnLayoutChanged;
         _view.Closed += OnClosed;
     }
 
     public bool IsOpen => _popup?.IsOpen == true;
 
+    /// <summary>Opens the popup after IntelliSense finishes committing, using the schema that supplied the table.</summary>
+    public void OpenAfterTableCommit(SnapshotPoint position, SnapshotSpan tableSpan, JoinContext context, DatabaseSchema schema)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var request = ++_request;
+        Background.Run(async () =>
+        {
+            // Opening dismisses IntelliSense. Let the current commit finish before doing that.
+            await Task.Yield();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (!CanOpen())
+            {
+                return;
+            }
+
+            var suggestions = await Task.Run(() => JoinSuggester.Suggest(context, schema));
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (suggestions.Count > 0 && CanOpen())
+            {
+                Open(context, suggestions, tableSpan);
+            }
+        }, "Showing join suggestions after a table completion");
+
+        bool CanOpen()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            return request == _request && !_view.IsClosed && _view.HasAggregateFocus && _view.Selection.IsEmpty &&
+                   _view.TextBuffer.CurrentSnapshot == position.Snapshot && _view.Caret.Position.BufferPosition == position &&
+                   SettingsStore.Current.JoinAutoOpen;
+        }
+    }
+
     /// <summary>Handles navigation and commit keys while the popup is open. Returns true when consumed.</summary>
     public bool PreprocessCommand(EditorKey key)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        if (IsOpen)
+        {
+            Refilter();
+        }
+
         if (!IsOpen)
         {
             return false;
@@ -232,30 +271,35 @@ internal sealed class JoinSuggestionController
         Open(context, suggestions);
     }
 
-    private void Open(JoinContext context, IReadOnlyList<JoinSuggestion> suggestions)
+    private void Open(JoinContext context, IReadOnlyList<JoinSuggestion> suggestions, SnapshotSpan? anchor = null)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        _context = context;
-        _suggestions = suggestions;
         var visible = JoinPopupRules.Filter(suggestions, context.FilterText);
-        if (visible.Count == 0)
+        if (_view.IsClosed || visible.Count == 0)
         {
             return;
         }
 
-        _popup ??= CreatePopup();
+        var snapshot = _view.TextBuffer.CurrentSnapshot;
         _intelliSense.Dismiss(_view);
-        _popup.SetItems(ToItems(visible));
-        if (!_popup.Show(Anchor(context)))
+        if (_view.IsClosed || _view.TextBuffer.CurrentSnapshot != snapshot)
         {
-            Dismiss();
+            return;
         }
+
+        _context = context;
+        _suggestions = suggestions;
+        _filterEnd = new SnapshotPoint(snapshot, context.ReplaceStart + context.FilterText.Length);
+        _popup ??= CreatePopup();
+        _popup.SetItems(ToItems(visible));
+        _popup.Show(anchor ?? new SnapshotSpan(snapshot, context.ReplaceStart, 0));
     }
 
     private SuggestionPopup CreatePopup()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         var popup = new SuggestionPopup(_view);
+        popup.Closed += (_, _) => Dismiss();
         popup.ItemChosen += (_, _) =>
         {
             ThreadHelper.ThrowIfNotOnUIThread();
@@ -266,15 +310,60 @@ internal sealed class JoinSuggestionController
 
     private void Refilter()
     {
-        var current = Analyze();
-        if (!JoinPopupRules.KeepsOpen(current, _context))
+        var context = _context!;
+        var caret = _view.Caret.Position.Point.GetPoint(_view.TextBuffer, PositionAffinity.Predecessor);
+        if (caret is null || !_view.Selection.IsEmpty)
         {
             Dismiss();
             return;
         }
 
-        _context = current!;
-        var visible = JoinPopupRules.Filter(_suggestions, _context.FilterText);
+        var position = caret.Value;
+        if (position == _filterEnd)
+        {
+            return;
+        }
+
+        var start = context.ReplaceStart;
+        var length = position.Position - start;
+        var version = _filterEnd.Snapshot.Version;
+        // Changes are relative to the old snapshot. Anything outside the filter may invalidate the JOIN itself.
+        if (context is not { Kind: JoinContextKind.AfterOn, Prefix.Length: 0 } ||
+            length < 0 || length > CompletionContextAnalyzer.Window || version.Next != position.Snapshot.Version ||
+            position.GetContainingLine().Start.Position > start)
+        {
+            Dismiss();
+            return;
+        }
+
+        var end = _filterEnd.Position;
+        foreach (var change in version.Changes)
+        {
+            if (change.OldPosition < start || change.OldEnd > _filterEnd.Position)
+            {
+                Dismiss();
+                return;
+            }
+
+            end += change.Delta;
+        }
+
+        if (position.Position != end)
+        {
+            Dismiss();
+            return;
+        }
+
+        var filter = position.Snapshot.GetText(start, length);
+        if (!JoinPopupRules.IsFilterText(filter))
+        {
+            Dismiss();
+            return;
+        }
+
+        _filterEnd = position;
+        _context = context with { FilterText = filter };
+        var visible = JoinPopupRules.Filter(_suggestions, filter);
         if (visible.Count == 0)
         {
             Dismiss();
@@ -285,13 +374,21 @@ internal sealed class JoinSuggestionController
     }
 
     private static IReadOnlyList<SuggestionItem> ToItems(IReadOnlyList<JoinSuggestion> suggestions) =>
-        suggestions.Select(s => new SuggestionItem(s.Condition, s.Description, s.Kind == JoinSuggestionKind.NameMatch, s)).ToList();
+        suggestions.Select(s => new SuggestionItem(s.Condition,
+            s.CommaEdits is null ? s.Description : s.Description + " (uses CROSS JOIN)",
+            s.Kind == JoinSuggestionKind.NameMatch, s)).ToList();
 
     private void Commit()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        if (IsOpen)
+        {
+            Refilter();
+        }
+
         var suggestion = _popup?.Selected?.Value as JoinSuggestion;
         var context = _context;
+        var filterEnd = _filterEnd;
         Dismiss();
         if (suggestion is null || context is null)
         {
@@ -300,19 +397,28 @@ internal sealed class JoinSuggestionController
 
         var buffer = _view.TextBuffer;
         var caret = _view.Caret.Position.Point.GetPoint(buffer, PositionAffinity.Predecessor);
-        if (caret is null || caret.Value.Position < context.ReplaceStart)
+        if (caret is null || caret.Value != filterEnd || caret.Value.Snapshot != buffer.CurrentSnapshot)
         {
             return;
         }
 
         var text = context.Prefix + suggestion.Condition;
-        using (var edit = buffer.CreateEdit())
+        var caretPosition = context.ReplaceStart + text.Length;
+        using var edit = buffer.CreateEdit();
+        if (edit.Snapshot != caret.Value.Snapshot ||
+            !edit.Replace(Span.FromBounds(context.ReplaceStart, caret.Value.Position), text) ||
+            !JoinCommaEdits.TryApply(edit, suggestion.CommaEdits, ref caretPosition))
         {
-            edit.Replace(Span.FromBounds(context.ReplaceStart, caret.Value.Position), text);
-            edit.Apply();
+            return;
         }
 
-        _view.Caret.MoveTo(new SnapshotPoint(buffer.CurrentSnapshot, context.ReplaceStart + text.Length));
+        var updated = edit.Apply();
+        if (edit.Canceled || updated == caret.Value.Snapshot)
+        {
+            return;
+        }
+
+        _view.Caret.MoveTo(new SnapshotPoint(updated, caretPosition));
         _view.Caret.EnsureVisible();
     }
 
@@ -321,12 +427,7 @@ internal sealed class JoinSuggestionController
         _request++;
         _popup?.Hide();
         _context = null;
-    }
-
-    private SnapshotPoint Anchor(JoinContext context)
-    {
-        var snapshot = _view.TextBuffer.CurrentSnapshot;
-        return new SnapshotPoint(snapshot, Math.Min(context.ReplaceStart, snapshot.Length));
+        _filterEnd = default;
     }
 
     private void OnCaretPositionChanged(object sender, CaretPositionChangedEventArgs e)
@@ -340,20 +441,11 @@ internal sealed class JoinSuggestionController
 
     private void OnLostFocus(object sender, EventArgs e) => Dismiss();
 
-    private void OnLayoutChanged(object sender, TextViewLayoutChangedEventArgs e)
-    {
-        if (IsOpen && _context is not null && !_popup!.Show(Anchor(_context)))
-        {
-            Dismiss();
-        }
-    }
-
     private void OnClosed(object sender, EventArgs e)
     {
         Dismiss();
         _view.Caret.PositionChanged -= OnCaretPositionChanged;
         _view.LostAggregateFocus -= OnLostFocus;
-        _view.LayoutChanged -= OnLayoutChanged;
         _view.Closed -= OnClosed;
     }
 }

@@ -11,6 +11,7 @@ using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Utilities;
 using SsmsHelper.Core.Completion;
+using SsmsHelper.Editor;
 
 namespace SsmsHelper.Completion;
 
@@ -73,6 +74,7 @@ internal sealed class SqlCompletionItemManager : IAsyncCompletionItemManager
         var typed = Typed(session, data.Snapshot);
         if (EndsWord(typed))
         {
+            IntelliSenseSessions.SetHelperItemsVisible(session, false, token);
             // "SELECT * from" + space with the keyword list open: the space ends that list. The editor does not start
             // a new one for a space typed into an open list, so ask for one here ("FROM " then lists the tables).
             var view = session.TextView;
@@ -92,6 +94,7 @@ internal sealed class SqlCompletionItemManager : IAsyncCompletionItemManager
         if (matches.Count == 0 && realCount < items.Count &&
             data.Trigger.Reason is CompletionTriggerReason.Invoke or CompletionTriggerReason.InvokeAndCommitIfUnique)
         {
+            IntelliSenseSessions.SetHelperItemsVisible(session, true, token);
             // Ctrl+Space / Ctrl+J and nothing matches (SSM-53): say so instead of showing nothing. Typing on closes it
             // (the next update is not an invoke). Soft-selected, so Enter closes it without picking.
             return Task.FromResult<FilteredCompletionModel?>(new FilteredCompletionModel(
@@ -101,6 +104,7 @@ internal sealed class SqlCompletionItemManager : IAsyncCompletionItemManager
 
         if (matches.Count == 0)
         {
+            IntelliSenseSessions.SetHelperItemsVisible(session, false, token);
             // "SELECT * FROM dbo.Nope": nothing left to offer, so the list goes away instead of showing unrelated names.
             Background.Run(async () =>
             {
@@ -124,6 +128,7 @@ internal sealed class SqlCompletionItemManager : IAsyncCompletionItemManager
         // Keywords for the next clause (SSM-69) are soft-selected where the word may be an alias, and when it is the
         // keyword already ("WHERE", "or"), so Enter keeps it and starts a new line.
         var best = items[matches[0].Index];
+        IntelliSenseSessions.SetHelperItemsVisible(session, best.Properties.ContainsProperty(SqlCompletionSource.GroupProperty), token);
         var soft = (typed.Length == 0 && best.Properties.ContainsProperty(SqlCompletionSource.OptionalProperty)) ||
                    best.Properties.ContainsProperty(SqlCompletionSource.SoftProperty) ||
                    (best.Properties.ContainsProperty(SqlCompletionSource.ClauseProperty) &&
@@ -158,8 +163,15 @@ internal sealed class SqlCompletionItemManager : IAsyncCompletionItemManager
     private static bool EndsWord(string typed)
     {
         var inBrackets = false;
-        foreach (var c in typed)
+        for (var i = 0; i < typed.Length; i++)
         {
+            var c = typed[i];
+            if (inBrackets && c == ']' && i + 1 < typed.Length && typed[i + 1] == ']')
+            {
+                i++;
+                continue;
+            }
+
             if (c == '[')
             {
                 inBrackets = true;

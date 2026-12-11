@@ -25,52 +25,57 @@ public static class SqlLexicalContext
             position = text.Length;
         }
 
-        var state = SqlLexicalState.Code;
-        var commentDepth = 0;
+        var scanner = new Scanner();
         var i = 0;
-
         while (i < position)
         {
-            var c = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
+            i += scanner.Advance(text[i], next, i + 1 < position);
+        }
 
-            switch (state)
+        return scanner.State;
+    }
+
+    public static bool IsCode(string text, int position) => GetState(text, position) == SqlLexicalState.Code;
+
+    /// <summary>Lexical state for a forward scan that doesn't need to allocate tokens.</summary>
+    internal struct Scanner
+    {
+        private int _commentDepth;
+
+        public SqlLexicalState State { get; private set; }
+
+        public int Advance(char c, char next, bool includeNext = true)
+        {
+            switch (State)
             {
                 case SqlLexicalState.Code:
                     if (c == '-' && next == '-')
                     {
-                        state = SqlLexicalState.LineComment;
-                        i += 2;
-                        continue;
+                        State = SqlLexicalState.LineComment;
+                        return 2;
                     }
 
                     if (c == '/' && next == '*')
                     {
-                        state = SqlLexicalState.BlockComment;
-                        commentDepth = 1;
-                        i += 2;
-                        continue;
+                        State = SqlLexicalState.BlockComment;
+                        _commentDepth = 1;
+                        return 2;
                     }
 
-                    if (c == '\'')
+                    State = c switch
                     {
-                        state = SqlLexicalState.StringLiteral;
-                    }
-                    else if (c == '[')
-                    {
-                        state = SqlLexicalState.BracketIdentifier;
-                    }
-                    else if (c == '"')
-                    {
-                        state = SqlLexicalState.QuotedIdentifier;
-                    }
-
+                        '\'' => SqlLexicalState.StringLiteral,
+                        '[' => SqlLexicalState.BracketIdentifier,
+                        '"' => SqlLexicalState.QuotedIdentifier,
+                        _ => SqlLexicalState.Code,
+                    };
                     break;
 
                 case SqlLexicalState.LineComment:
                     if (c == '\n')
                     {
-                        state = SqlLexicalState.Code;
+                        State = SqlLexicalState.Code;
                     }
 
                     break;
@@ -78,64 +83,50 @@ public static class SqlLexicalContext
                 case SqlLexicalState.BlockComment:
                     if (c == '/' && next == '*')
                     {
-                        commentDepth++;
-                        i += 2;
-                        continue;
+                        _commentDepth++;
+                        return 2;
                     }
 
                     if (c == '*' && next == '/')
                     {
-                        commentDepth--;
-                        i += 2;
-                        if (commentDepth == 0)
+                        if (--_commentDepth == 0)
                         {
-                            state = SqlLexicalState.Code;
+                            State = SqlLexicalState.Code;
                         }
 
-                        continue;
+                        return 2;
                     }
 
                     break;
 
                 case SqlLexicalState.StringLiteral:
-                    i = CloseDelimited(text, i, position, '\'', ref state);
-                    continue;
+                    return CloseDelimited(c, next, '\'', includeNext);
 
                 case SqlLexicalState.BracketIdentifier:
-                    i = CloseDelimited(text, i, position, ']', ref state);
-                    continue;
+                    return CloseDelimited(c, next, ']', includeNext);
 
                 case SqlLexicalState.QuotedIdentifier:
-                    i = CloseDelimited(text, i, position, '"', ref state);
-                    continue;
+                    return CloseDelimited(c, next, '"', includeNext);
             }
 
-            i++;
+            return 1;
         }
 
-        return state;
-    }
-
-    public static bool IsCode(string text, int position) => GetState(text, position) == SqlLexicalState.Code;
-
-    /// <summary>
-    /// Inside a delimited token at index <paramref name="i"/>. A doubled closing delimiter is an
-    /// escape and keeps the state; a single one returns to code. Returns the next index to scan.
-    /// </summary>
-    private static int CloseDelimited(string text, int i, int position, char close, ref SqlLexicalState state)
-    {
-        if (text[i] != close)
+        private int CloseDelimited(char c, char next, char close, bool includeNext)
         {
-            return i + 1;
-        }
+            if (c != close)
+            {
+                return 1;
+            }
 
-        // A doubled delimiter is an escape, but only if both characters lie before the position.
-        if (i + 1 < position && text[i + 1] == close)
-        {
-            return i + 2;
-        }
+            // Both characters must lie in the scanned range.
+            if (includeNext && next == close)
+            {
+                return 2;
+            }
 
-        state = SqlLexicalState.Code;
-        return i + 1;
+            State = SqlLexicalState.Code;
+            return 1;
+        }
     }
 }

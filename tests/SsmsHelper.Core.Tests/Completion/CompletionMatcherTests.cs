@@ -68,6 +68,45 @@ public class CompletionMatcherTests
             Filter("dbo."));
     }
 
+    [Theory]
+    [InlineData("dbo.Sa")]
+    [InlineData("dbo.[Sa")]
+    [InlineData("[dbo].[Sa")]
+    [InlineData("[dbo].Sa")]
+    [InlineData("[Sa")]
+    public void OptionalBracketsMatchRegularAndDelimitedNames(string typed)
+    {
+        var items = new CompletionCandidate[] { new("dbo.SalesOrders", 0), new("dbo.[Sales Orders]", 0) };
+
+        Assert.Equal(new[] { 0, 1 }, CompletionMatcher.Filter(items, typed).Select(match => match.Index));
+    }
+
+    [Theory]
+    [InlineData("dbo.SalesOrders", "[dbo].[Sa", "dbo.Sa")]
+    [InlineData("dbo.[Sales Orders]", "dbo.[Sa", "dbo.[Sa")]
+    [InlineData("[dbo].[Sales Orders]", "dbo.Sa", "dbo].[Sa")]
+    [InlineData("dbo.[Sales.Orders]", "[Sales.Or", "Sales.Or")]
+    [InlineData("[d.bo].[Sales.Orders]", "[d.bo].[Sales.Or", "d.bo].[Sales.Or")]
+    [InlineData("dbo.[Sales]]Orders]", "dbo.[Sales]]", "dbo.[Sales]]")]
+    [InlineData("dbo.[Sales]] Orders]", "dbo.[Sales]] Or", "dbo.[Sales]] Or")]
+    [InlineData("dbo.[Sales]].Orders]", "dbo.[Sales]].Or", "dbo.[Sales]].Or")]
+    public void BracketedMatchesHighlightTheDisplayedText(string display, string typed, string highlight)
+    {
+        var match = Assert.Single(CompletionMatcher.Filter(new[] { new CompletionCandidate(display, 0) }, typed));
+
+        Assert.Equal(display.IndexOf(highlight, StringComparison.Ordinal), match.MatchStart);
+        Assert.Equal(highlight.Length, match.MatchLength);
+    }
+
+    [Theory]
+    [InlineData("dbo.[Sales.Orders]", "dbo.Sales.Or")]
+    [InlineData("dbo.Sales.Orders", "dbo.[Sales.Or")]
+    [InlineData("[d.bo].[Sales.Orders]", "d.bo.[Sales.Or")]
+    public void ABracketedDotCannotMatchANameSeparator(string display, string typed)
+    {
+        Assert.Empty(CompletionMatcher.Filter(new[] { new CompletionCandidate(display, 0) }, typed));
+    }
+
     [Fact]
     public void SchemaOnly_StillMatches_AfterNameMatches()
     {

@@ -2,8 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SsmsHelper.Core.Parsing;
+using SsmsHelper.Core.Settings;
 
 namespace SsmsHelper.Core.Joins;
+
+internal readonly record struct TableSource(TableReference Reference, int Start, int End, int Group, int NamePartCount,
+    bool HasPendingJoin, bool HasHints);
 
 /// <summary>
 /// Reads the table sources of a FROM clause ("FROM a x JOIN b y ON ..., c") from tokens. Shared by the JOIN helper
@@ -19,14 +23,29 @@ internal static class TableSources
 
     private static readonly ISet<string> ClauseEndWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "WHERE", "GROUP", "ORDER", "HAVING", "UNION", "EXCEPT", "INTERSECT", "OPTION", "FOR", "WINDOW", "SET",
+        "WHERE", "GROUP", "ORDER", "HAVING", "UNION", "EXCEPT", "INTERSECT", "OPTION", "FOR", "WINDOW", "SET", "OUTPUT",
     };
 
-    /// <summary>Table sources at the top level of tokens[start..end), each with the index of its last token.</summary>
-    public static List<(TableReference Reference, int End)> Collect(IReadOnlyList<SqlToken> tokens, int start, int end)
+    private static readonly ISet<string> JoinContinuationWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        var result = new List<(TableReference, int)>();
+        "ON", "WITH", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "LOOP", "HASH", "MERGE", "REMOTE",
+    };
+
+    public static bool StartsJoinContinuation(SqlToken? token) =>
+        token is { Kind: SqlTokenKind.Word } && JoinContinuationWords.Contains(token.Text);
+
+    public static bool CanFollowTableSource(SqlToken? token) =>
+        token is null || token.IsPunctuation(',') || token is { Kind: SqlTokenKind.Word } &&
+        (ClauseEndWords.Contains(token.Text) || JoinContinuationWords.Contains(token.Text) || token.IsWord("APPLY")) &&
+        !(token.IsWord("WITH") || token.IsWord("SET") || token.IsWord("OUTPUT"));
+
+    /// <summary>Table sources at the top level of tokens[start..end), with their first and last token indices.</summary>
+    public static List<TableSource> Collect(IReadOnlyList<SqlToken> tokens, int start, int end)
+    {
+        var result = new List<TableSource>();
         var inFrom = false;
+        var group = 0;
+        var pendingJoins = 0;
         var i = start;
         while (i < end)
         {
@@ -37,24 +56,42 @@ internal static class TableSources
                 continue;
             }
 
-            if (token.IsWord("FROM"))
+            if (StartsFromClause(tokens, i, start))
             {
                 inFrom = true;
-                i = ParseTableSource(tokens, i + 1, end, joined: false, result);
+                pendingJoins = 0;
+                i = ParseTableSource(tokens, i + 1, end, joined: false, ++group, hasPendingJoin: false, result);
                 continue;
             }
 
-            if (token.IsWord("JOIN"))
+            if (inFrom && token.IsWord("JOIN"))
             {
-                inFrom = true;
-                i = ParseTableSource(tokens, i + 1, end, joined: true, result);
+                var crossJoin = IsCrossJoin(tokens, i + 1);
+                i = ParseTableSource(tokens, i + 1, end, joined: true, group, pendingJoins > 0, result);
+                if (!crossJoin)
+                {
+                    pendingJoins++;
+                }
+
                 continue;
             }
 
-            if (inFrom && token.IsPunctuation(','))
+            if (inFrom && (token.IsPunctuation(',') || (token.IsWord("APPLY") &&
+                (tokens[i - 1].IsWord("CROSS") || tokens[i - 1].IsWord("OUTER")))))
             {
-                i = ParseTableSource(tokens, i + 1, end, joined: false, result);
+                if (token.IsPunctuation(','))
+                {
+                    group++;
+                    pendingJoins = 0;
+                }
+
+                i = ParseTableSource(tokens, i + 1, end, joined: false, group, pendingJoins > 0, result);
                 continue;
+            }
+
+            if (inFrom && pendingJoins > 0 && token.IsWord("ON"))
+            {
+                pendingJoins--;
             }
 
             if (token.Kind == SqlTokenKind.Word && ClauseEndWords.Contains(token.Text))
@@ -67,6 +104,71 @@ internal static class TableSources
 
         return result;
     }
+
+    /// <summary>Whether a comma at this query level separates FROM sources.</summary>
+    public static bool IsFromListSeparator(string text, IReadOnlyList<SqlToken> tokens, int start, int comma)
+    {
+        var depth = 0;
+        for (var i = comma - 1; i >= start; i--)
+        {
+            var token = tokens[i];
+            if (token.IsPunctuation(')'))
+            {
+                depth++;
+            }
+            else if (token.IsPunctuation('('))
+            {
+                if (depth == 0)
+                {
+                    break;
+                }
+
+                depth--;
+            }
+            else if (depth == 0)
+            {
+                if (StartsFromClause(tokens, i, start))
+                {
+                    return true;
+                }
+
+                if (token.IsPunctuation(';') || IsBatchSeparator(text, token) ||
+                    (token.Kind == SqlTokenKind.Word && ClauseEndWords.Contains(token.Text)))
+                {
+                    break;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StartsFromClause(IReadOnlyList<SqlToken> tokens, int i, int start) =>
+        tokens[i].IsWord("FROM") && (i == start || !tokens[i - 1].IsWord("DISTINCT"));
+
+    // A comma starts a new table source in FROM. The ON clause can only use its own joined table tree.
+    public static IEnumerable<TableSource> PreviousJoinOperands(List<TableSource> sources, int targetIndex)
+    {
+        // A JOIN before an earlier JOIN's ON can be nested on its right side. The flat source list cannot prove its scope.
+        if (sources[targetIndex].HasPendingJoin)
+        {
+            yield break;
+        }
+
+        var start = targetIndex;
+        while (start > 0 && sources[start - 1].Group == sources[targetIndex].Group)
+        {
+            start--;
+        }
+
+        for (var i = start; i < targetIndex; i++)
+        {
+            yield return sources[i];
+        }
+    }
+
+    public static bool IsCrossJoin(IReadOnlyList<SqlToken> tokens, int sourceStart) =>
+        sourceStart >= 2 && tokens[sourceStart - 1].IsWord("JOIN") && tokens[sourceStart - 2].IsWord("CROSS");
 
     /// <summary>True for a GO batch separator: the word GO with only whitespace before it on its line.</summary>
     public static bool IsBatchSeparator(string text, SqlToken token)
@@ -114,14 +216,18 @@ internal static class TableSources
         token.Kind == SqlTokenKind.QuotedIdentifier ||
         (token.Kind == SqlTokenKind.Word && !SqlIdentifier.ReservedWords.Contains(token.Text) && !NonAliasWords.Contains(token.Text));
 
-    /// <summary>Parses "[db.][schema.]name [AS] [alias] [WITH (hints)]" or "(subquery) [AS] alias".</summary>
-    private static int ParseTableSource(IReadOnlyList<SqlToken> tokens, int i, int end, bool joined, List<(TableReference, int)> result)
+    public static bool IsRegularAlias(string name) => SqlIdentifier.IsRegular(name) && !NonAliasWords.Contains(name);
+
+    /// <summary>Parses a named source or rowset, including its alias and any following table hints.</summary>
+    private static int ParseTableSource(IReadOnlyList<SqlToken> tokens, int i, int end, bool joined, int group, bool hasPendingJoin,
+        List<TableSource> result)
     {
         if (i >= end)
         {
             return i;
         }
 
+        var start = i;
         var parts = new List<SqlToken?>();
         var derived = false;
 
@@ -129,6 +235,11 @@ internal static class TableSources
         {
             derived = true;
             i = SkipGroup(tokens, i, end);
+        }
+        else if (tokens[i].Kind == SqlTokenKind.Variable)
+        {
+            parts.Add(tokens[i++]);
+            derived = true;
         }
         else
         {
@@ -191,9 +302,17 @@ internal static class TableSources
             i++;
         }
 
-        if (i + 1 < end && tokens[i].IsWord("WITH") && tokens[i + 1].IsPunctuation('('))
+        var hasHints = i < end && tokens[i].IsWord("WITH");
+        if (hasHints && i + 1 < end && tokens[i + 1].IsPunctuation('('))
         {
             i = SkipGroup(tokens, i + 1, end);
+            last = i - 1;
+        }
+        else if (alias is not null && i + 1 < end && tokens[i].IsPunctuation('(') &&
+                 tokens[i + 1].Kind == SqlTokenKind.Word && TableHints.IsLegacyHint(tokens[i + 1].Value))
+        {
+            hasHints = true;
+            i = SkipGroup(tokens, i, end);
             last = i - 1;
         }
 
@@ -203,14 +322,14 @@ internal static class TableSources
             ? string.Empty
             : string.Join(".", parts.Select(p => p?.Text ?? string.Empty));
 
-        result.Add((new TableReference(
+        result.Add(new TableSource(new TableReference(
             schemaToken?.Value,
             nameToken?.Value ?? string.Empty,
             nameToken?.Text ?? string.Empty,
             fullText,
             alias,
             joined,
-            derived), last));
+            derived), start, last, group, parts.Count, hasPendingJoin, hasHints));
 
         return i;
     }

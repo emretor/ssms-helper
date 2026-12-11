@@ -124,6 +124,13 @@ public static class CompletionContextAnalyzer
             return null;
         }
 
+        if (tokens[before].End == caret && tokens[before].IsPunctuation(','))
+        {
+            return IsFromListSeparator(text, tokens, before)
+                ? CompletionContext.Of(CompletionKind.Objects, offset + caret)
+                : null;
+        }
+
         // The partly typed name ending at the caret ("Ga", "dbo.Ga", "dbo.", "[Order Li"), or none after whitespace.
         int first;
         if (tokens[before].End < caret)
@@ -168,15 +175,16 @@ public static class CompletionContextAnalyzer
         var replaceStart = offset + (first <= before ? tokens[first].Start : caret);
         var qualified = first < before; // "dbo.x" or "o.x"
         var anchorToken = tokens[anchor];
+        var catalogName = before - first <= 2; // At most schema, dot, and object in the current database's catalog.
 
-        if (IsObjectKeyword(tokens, anchor))
+        if (IsObjectKeyword(tokens, anchor) || (anchorToken.IsPunctuation(',') && IsFromListSeparator(text, tokens, anchor)))
         {
-            return CompletionContext.Of(CompletionKind.Objects, replaceStart);
+            return catalogName ? CompletionContext.Of(CompletionKind.Objects, replaceStart) : null;
         }
 
         if ((anchorToken.IsWord("EXEC") || anchorToken.IsWord("EXECUTE")) && !(first <= before && tokens[first].Kind == SqlTokenKind.Variable))
         {
-            return CompletionContext.Of(CompletionKind.Procedures, replaceStart);
+            return catalogName ? CompletionContext.Of(CompletionKind.Procedures, replaceStart) : null;
         }
 
         if (anchorToken.IsWord("USE"))
@@ -445,6 +453,14 @@ public static class CompletionContextAnalyzer
         // UPDATE as a statement, not ON UPDATE / FOR UPDATE / GRANT UPDATE / AFTER UPDATE.
         return t.IsWord("UPDATE") &&
                (i == 0 || !(tokens[i - 1].Kind == SqlTokenKind.Word && NotStatementBefore(tokens[i - 1].Text) || tokens[i - 1].IsPunctuation(',')));
+    }
+
+    private static bool IsFromListSeparator(string text, IReadOnlyList<SqlToken> tokens, int comma)
+    {
+        var start = StatementStart(tokens, comma);
+        var first = tokens[start];
+        return (first.IsWord("SELECT") || first.IsWord("UPDATE") || first.IsWord("DELETE") || first.IsWord("FROM")) &&
+               TableSources.IsFromListSeparator(text, tokens, start, comma);
     }
 
     /// <summary>"MERGE [INTO] target [AS t] USING": the statement around token i is a MERGE.</summary>
@@ -979,6 +995,7 @@ public static class CompletionContextAnalyzer
     internal static int StatementEnd(string text, IReadOnlyList<SqlToken> tokens, int i)
     {
         var depth = 0;
+        var caseDepth = 0;
         for (; i < tokens.Count; i++)
         {
             var t = tokens[i];
@@ -995,10 +1012,22 @@ public static class CompletionContextAnalyzer
 
                 depth--;
             }
-            else if (depth == 0 && (t.IsPunctuation(';') || TableSources.IsBatchSeparator(text, t) ||
-                                    (t.Kind == SqlTokenKind.Word && StatementWords.Contains(t.Text) && !t.IsWord("WITH"))))
+            else if (depth == 0)
             {
-                return i;
+                if (t.IsWord("CASE"))
+                {
+                    caseDepth++;
+                }
+                else if (caseDepth > 0 && t.IsWord("END"))
+                {
+                    caseDepth--;
+                }
+                else if (t.IsPunctuation(';') || TableSources.IsBatchSeparator(text, t) ||
+                         (caseDepth == 0 && t.Kind == SqlTokenKind.Word && StatementWords.Contains(t.Text) && !t.IsWord("WITH") &&
+                          !(t.IsWord("MERGE") && i + 1 < tokens.Count && tokens[i + 1].IsWord("JOIN"))))
+                {
+                    return i;
+                }
             }
         }
 
