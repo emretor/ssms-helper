@@ -12,6 +12,7 @@ stays as fast as SSMS without the extension.
 |---|---|---|
 | **Completion list** | `FROM `, `JOIN `, `WHERE `, `SET `, `ORDER BY `, `EXEC `, `USE ` ... | A clean list of the tables, columns, procedures or databases that fit, right after the space |
 | **Automatic table aliases** | Pick a table or view after `FROM` or `JOIN` | `dbo.CustomerAddresses ca`, then FK suggestions as soon as you pick a table for an `INNER JOIN` |
+| **Automatic table hints** | Pick a table or view in a `SELECT` | `dbo.Customers WITH (NOLOCK)`, or `dbo.Customers c WITH (NOLOCK, NOWAIT)` with an alias and custom hints |
 | **Next-clause keywords** | `FROM dbo.Orders o gr`, `WHERE o.Id = 1 o`, `WHERE o.Name li` | `GROUP BY`, `OR` / `ORDER BY`, `LIKE` and the other keywords that fit there |
 | **Snippets** | `ssf` + Tab | `SELECT * FROM `, plus `st100`, `stl`, `scf`, `ii`, `upd`, `df`, `cte`, `bt`, `ij`, `lj`, `ob`, `gb`, `ifs`, `cp` |
 | **JOIN helper** | `JOIN dbo.Orders o ` | The `ON` conditions from foreign keys (and name-based guesses when there are none) |
@@ -31,6 +32,12 @@ Every helper can be turned off under **Tools > Options > SSMS Helper**.
 Enable **Automatically generate table aliases** under **Tools > Options > SSMS Helper > General > Helpers**.
 Also enable **Automatically insert unambiguous JOIN conditions** to insert the `ON` clause when a JOIN pick has
 exactly one foreign-key condition. Both options are off by default. See the [examples](docs/FEATURES.md#automatic-table-aliases).
+
+In the same **Helpers** category, turn on **Automatically insert table hints** and set **Default table hints**.
+The option is off by default and the default value is `NOLOCK`. Use commas for multiple hints, or clear the value
+to omit them. Hints apply to eligible table and view picks in `SELECT` queries and work with or without aliases.
+Existing hints are preserved. **`NOLOCK` permits dirty and potentially inconsistent reads.**
+See the [examples and limitations](docs/FEATURES.md#automatic-table-hints).
 
 **[docs/FEATURES.md](docs/FEATURES.md) describes every feature in detail: keys, rules, examples, status bar
 messages and limitations.**

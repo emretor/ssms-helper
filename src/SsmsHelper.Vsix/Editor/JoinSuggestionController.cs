@@ -42,7 +42,7 @@ internal sealed class JoinSuggestionController
     public bool IsOpen => _popup?.IsOpen == true;
 
     /// <summary>Opens the popup after IntelliSense finishes committing, using the schema that supplied the table.</summary>
-    public void OpenAfterAliasCommit(SnapshotPoint position, SnapshotSpan tableSpan, JoinContext context, DatabaseSchema schema)
+    public void OpenAfterTableCommit(SnapshotPoint position, SnapshotSpan tableSpan, JoinContext context, DatabaseSchema schema)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         var request = ++_request;
@@ -62,7 +62,7 @@ internal sealed class JoinSuggestionController
             {
                 Open(context, suggestions, tableSpan);
             }
-        }, "Showing join suggestions after a table alias was added");
+        }, "Showing join suggestions after a table completion");
 
         bool CanOpen()
         {

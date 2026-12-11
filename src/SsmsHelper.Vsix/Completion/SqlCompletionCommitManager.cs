@@ -27,7 +27,7 @@ internal sealed class SqlCompletionCommitManagerProvider : IAsyncCompletionCommi
 }
 
 /// <summary>
-/// Handles "No suggestions" and table/view picks that can be committed with a generated alias.
+/// Handles "No suggestions" and table/view picks that can be committed with automatic source edits.
 /// </summary>
 internal sealed class SqlCompletionCommitManager : IAsyncCompletionCommitManager
 {
@@ -44,7 +44,8 @@ internal sealed class SqlCompletionCommitManager : IAsyncCompletionCommitManager
         }
 
         var settings = SettingsStore.Current;
-        if (!settings.AutoTableAliases || !settings.CompletionList || token.IsCancellationRequested ||
+        if ((!settings.AutoTableAliases && (!settings.AutoTableHints || settings.DefaultTableHints.Length == 0)) ||
+            !settings.CompletionList || token.IsCancellationRequested ||
             typedChar is not ('\0' or '\t' or '\r' or '\n') ||
             !item.Properties.TryGetProperty<DatabaseSchema>(SqlCompletionSource.TableSchemaProperty, out var schema))
         {
@@ -62,8 +63,9 @@ internal sealed class SqlCompletionCommitManager : IAsyncCompletionCommitManager
         try
         {
             var span = session.ApplicableToSpan.GetSpan(snapshot);
-            var plan = TableAliasCompletion.Plan(snapshot.Length, snapshot.GetText, span.Start.Position, span.End.Position,
-                item.InsertText, settings.AutoTableAliases, settings.AutoInsertJoinConditions ? schema : null);
+            var plan = TableCompletion.Plan(snapshot.Length, snapshot.GetText, span.Start.Position, span.End.Position,
+                item.InsertText, settings.AutoTableAliases, settings.AutoInsertJoinConditions ? schema : null,
+                settings.AutoTableHints ? settings.DefaultTableHints : null, token);
             if (plan is null || token.IsCancellationRequested)
             {
                 return CommitResult.Unhandled;
@@ -74,6 +76,21 @@ internal sealed class SqlCompletionCommitManager : IAsyncCompletionCommitManager
             using var edit = buffer.CreateEdit();
             if (edit.Snapshot != snapshot || !edit.Replace(span.Span, replacement) ||
                 !JoinCommaEdits.TryApply(edit, plan.CommaEdits, ref caretPosition))
+            {
+                return CommitResult.Unhandled;
+            }
+
+            if (plan.ExistingAliasEnd is { } aliasEnd)
+            {
+                if (!edit.Replace(new Span(aliasEnd, 0), plan.HintClause))
+                {
+                    return CommitResult.Unhandled;
+                }
+
+                caretPosition = aliasEnd + replacement.Length - span.Length + plan.HintClause.Length;
+            }
+
+            if (token.IsCancellationRequested)
             {
                 return CommitResult.Unhandled;
             }
@@ -91,14 +108,18 @@ internal sealed class SqlCompletionCommitManager : IAsyncCompletionCommitManager
                 view.Properties.TryGetProperty<SqlEditorCommandFilter>(typeof(SqlEditorCommandFilter), out var filter))
             {
                 var tableSpan = new SnapshotSpan(updated, caretPosition - replacement.Length, item.InsertText.Length);
-                filter.Joins.OpenAfterAliasCommit(caret, tableSpan, join, schema);
+                filter.Joins.OpenAfterTableCommit(caret, tableSpan, join, schema);
             }
 
             return handled;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return buffer.CurrentSnapshot == snapshot ? CommitResult.Unhandled : handled;
+        }
         catch (Exception ex)
         {
-            Log.Error("Committing a table with an automatic alias failed.", ex);
+            Log.Error("Committing automatic table completion edits failed.", ex);
             return buffer.CurrentSnapshot == snapshot ? CommitResult.Unhandled : handled;
         }
     }

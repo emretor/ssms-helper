@@ -2,11 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SsmsHelper.Core.Parsing;
+using SsmsHelper.Core.Settings;
 
 namespace SsmsHelper.Core.Joins;
 
 internal readonly record struct TableSource(TableReference Reference, int Start, int End, int Group, int NamePartCount,
-    bool HasPendingJoin);
+    bool HasPendingJoin, bool HasHints);
 
 /// <summary>
 /// Reads the table sources of a FROM clause ("FROM a x JOIN b y ON ..., c") from tokens. Shared by the JOIN helper
@@ -33,6 +34,11 @@ internal static class TableSources
     public static bool StartsJoinContinuation(SqlToken? token) =>
         token is { Kind: SqlTokenKind.Word } && JoinContinuationWords.Contains(token.Text);
 
+    public static bool CanFollowTableSource(SqlToken? token) =>
+        token is null || token.IsPunctuation(',') || token is { Kind: SqlTokenKind.Word } &&
+        (ClauseEndWords.Contains(token.Text) || JoinContinuationWords.Contains(token.Text) || token.IsWord("APPLY")) &&
+        !(token.IsWord("WITH") || token.IsWord("SET") || token.IsWord("OUTPUT"));
+
     /// <summary>Table sources at the top level of tokens[start..end), with their first and last token indices.</summary>
     public static List<TableSource> Collect(IReadOnlyList<SqlToken> tokens, int start, int end)
     {
@@ -58,9 +64,8 @@ internal static class TableSources
                 continue;
             }
 
-            if (token.IsWord("JOIN"))
+            if (inFrom && token.IsWord("JOIN"))
             {
-                inFrom = true;
                 var crossJoin = IsCrossJoin(tokens, i + 1);
                 i = ParseTableSource(tokens, i + 1, end, joined: true, group, pendingJoins > 0, result);
                 if (!crossJoin)
@@ -213,7 +218,7 @@ internal static class TableSources
 
     public static bool IsRegularAlias(string name) => SqlIdentifier.IsRegular(name) && !NonAliasWords.Contains(name);
 
-    /// <summary>Parses "[db.][schema.]name [AS] [alias] [WITH (hints)]" or "(subquery) [AS] alias".</summary>
+    /// <summary>Parses a named source or rowset, including its alias and any following table hints.</summary>
     private static int ParseTableSource(IReadOnlyList<SqlToken> tokens, int i, int end, bool joined, int group, bool hasPendingJoin,
         List<TableSource> result)
     {
@@ -297,9 +302,17 @@ internal static class TableSources
             i++;
         }
 
-        if (i + 1 < end && tokens[i].IsWord("WITH") && tokens[i + 1].IsPunctuation('('))
+        var hasHints = i < end && tokens[i].IsWord("WITH");
+        if (hasHints && i + 1 < end && tokens[i + 1].IsPunctuation('('))
         {
             i = SkipGroup(tokens, i + 1, end);
+            last = i - 1;
+        }
+        else if (alias is not null && i + 1 < end && tokens[i].IsPunctuation('(') &&
+                 tokens[i + 1].Kind == SqlTokenKind.Word && TableHints.IsLegacyHint(tokens[i + 1].Value))
+        {
+            hasHints = true;
+            i = SkipGroup(tokens, i, end);
             last = i - 1;
         }
 
@@ -316,7 +329,7 @@ internal static class TableSources
             fullText,
             alias,
             joined,
-            derived), start, last, group, parts.Count, hasPendingJoin));
+            derived), start, last, group, parts.Count, hasPendingJoin, hasHints));
 
         return i;
     }

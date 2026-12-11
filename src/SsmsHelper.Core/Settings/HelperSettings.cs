@@ -14,6 +14,7 @@ public sealed record HelperSettings
     public const int DefaultSchemaCacheMinutes = 30;
     public const int MinSchemaCacheMinutes = 1;
     public const int MaxSchemaCacheMinutes = 24 * 60;
+    public const string DefaultTableHintList = "NOLOCK";
 
     public static HelperSettings Default { get; } = new();
 
@@ -22,6 +23,11 @@ public sealed record HelperSettings
 
     /// <summary>Append a unique alias when accepting a table or view in FROM or JOIN.</summary>
     public bool AutoTableAliases { get; init; }
+
+    /// <summary>Append table hints to eligible table or view picks in SELECT queries.</summary>
+    public bool AutoTableHints { get; init; }
+
+    public string DefaultTableHints { get; init; } = DefaultTableHintList;
 
     /// <summary>Insert the sole foreign-key condition when a JOIN table is picked and gets an automatic alias.</summary>
     public bool AutoInsertJoinConditions { get; init; }
@@ -69,12 +75,15 @@ public sealed record HelperSettings
     public HelperSettings Normalized() => this with
     {
         SchemaCacheMinutes = Math.Min(MaxSchemaCacheMinutes, Math.Max(MinSchemaCacheMinutes, SchemaCacheMinutes)),
+        DefaultTableHints = TableHints.TryNormalize(DefaultTableHints, out var hints) ? hints : string.Empty,
     };
 
     public IReadOnlyDictionary<string, string> ToValues() => new Dictionary<string, string>
     {
         [nameof(CompletionList)] = Format(CompletionList),
         [nameof(AutoTableAliases)] = Format(AutoTableAliases),
+        [nameof(AutoTableHints)] = Format(AutoTableHints),
+        [nameof(DefaultTableHints)] = DefaultTableHints,
         [nameof(AutoInsertJoinConditions)] = Format(AutoInsertJoinConditions),
         [nameof(Snippets)] = Format(Snippets),
         [nameof(JoinAutoOpen)] = Format(JoinAutoOpen),
@@ -96,6 +105,8 @@ public sealed record HelperSettings
     {
         CompletionList = ReadBool(get, nameof(CompletionList), Default.CompletionList),
         AutoTableAliases = ReadBool(get, nameof(AutoTableAliases), Default.AutoTableAliases),
+        AutoTableHints = ReadBool(get, nameof(AutoTableHints), Default.AutoTableHints),
+        DefaultTableHints = get(nameof(DefaultTableHints)) ?? Default.DefaultTableHints,
         AutoInsertJoinConditions = ReadBool(get, nameof(AutoInsertJoinConditions), Default.AutoInsertJoinConditions),
         Snippets = ReadBool(get, nameof(Snippets), Default.Snippets),
         JoinAutoOpen = ReadBool(get, nameof(JoinAutoOpen), Default.JoinAutoOpen),
