@@ -37,7 +37,7 @@ public class TableAliasCompletionTests
     [InlineData("GroupOrders", "go2")]
     public void UsesValidLowercaseInitials(string name, string alias)
     {
-        Assert.Equal(new TableAliasCommit(alias), Plan("SELECT * FROM |", name));
+        Assert.Equal(new TableCompletionCommit(alias), Plan("SELECT * FROM |", name));
     }
 
     [Theory]
@@ -89,7 +89,7 @@ public class TableAliasCompletionTests
         var (text, plan) = Commit(prefix + partial, name);
 
         Assert.Equal(prefix + name + " " + alias, text);
-        Assert.Equal(new TableAliasCommit(alias), plan);
+        Assert.Equal(new TableCompletionCommit(alias), plan);
     }
 
     [Fact]
@@ -218,7 +218,7 @@ public class TableAliasCompletionTests
     [InlineData("SELECT * FROM Orders o JOIN | WITH (NOLOCK)")]
     public void CanAddAnAliasWithoutOpeningAnOnSuggestion(string query)
     {
-        Assert.Equal(new TableAliasCommit("c"), Plan(query));
+        Assert.Equal(new TableCompletionCommit("c"), Plan(query));
     }
 
     [Fact]
@@ -227,6 +227,213 @@ public class TableAliasCompletionTests
         const string header = "SELECT * FROM dbo.Orders o CROSS JOIN dbo.Customers c";
         Assert.Null(CompletionContextAnalyzer.Analyze(header + " ", header.Length + 1));
         Assert.Null(CompletionContextAnalyzer.Analyze(header + " on", header.Length + 3));
+    }
+
+    [Theory]
+    [InlineData(false, false, false, "dbo.Orders")]
+    [InlineData(false, false, true, "dbo.Orders")]
+    [InlineData(false, true, false, "dbo.Orders WITH (NOLOCK)")]
+    [InlineData(false, true, true, "dbo.Orders WITH (NOLOCK)")]
+    [InlineData(true, false, false, "dbo.Orders o")]
+    [InlineData(true, false, true, "dbo.Orders o ON o.CustomerId = c.Id")]
+    [InlineData(true, true, false, "dbo.Orders o WITH (NOLOCK)")]
+    [InlineData(true, true, true, "dbo.Orders o WITH (NOLOCK) ON o.CustomerId = c.Id")]
+    public async Task CombinesTheThreeAutomaticSettings(bool aliases, bool hints, bool join, string expected)
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+
+        const string prefix = "SELECT * FROM dbo.Customers c WITH (NOLOCK) INNER JOIN ";
+        const string table = "dbo.Orders";
+        var plan = Plan(prefix + "|dbo.Or|", table, enabled: aliases, schemaForAutoJoin: join ? schema : null,
+            defaultHints: hints ? HelperSettings.Default.DefaultTableHints : null);
+
+        Assert.Equal(expected, plan?.Replacement(table) ?? table);
+        if (aliases && !join)
+        {
+            Assert.Equal(prefix.Length + expected.Length, plan?.Join?.ReplaceStart);
+        }
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM |", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT * FROM dbo.Orders o, |", "[dbo].[Customer View]", "[dbo].[Customer View] WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT * FROM dbo.Customers c CROSS JOIN |", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT * FROM dbo.Orders o LEFT OUTER JOIN | ON 1 = 1", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT * FROM dbo.Orders o RIGHT JOIN | ON 1 = 1", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT * FROM dbo.Orders o FULL JOIN | ON 1 = 1", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT dbo.Customers.Id FROM |", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT * FROM (SELECT * FROM |) d", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT * FROM dbo.Orders WHERE EXISTS (SELECT 1 FROM |)", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("SELECT 1 UNION ALL SELECT Id FROM |", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("WITH q(Id) AS (SELECT Id FROM |) SELECT * FROM q", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    [InlineData("WITH q AS (SELECT 1), r AS (SELECT 1) SELECT * FROM |", "dbo.q", "dbo.q WITH (NOLOCK, NOWAIT)")]
+    [InlineData("WITH q AS (SELECT 1) SELECT * FROM q UNION ALL SELECT * FROM |", "dbo.Customers", "dbo.Customers WITH (NOLOCK, NOWAIT)")]
+    public void AddsCustomHintsToEligibleSources(string query, string table, string expected)
+    {
+        var plan = Plan(query, table, enabled: false, defaultHints: " nolock, nowait ");
+        Assert.Equal(expected, plan?.Replacement(table));
+        Assert.Null(plan?.Join);
+        Assert.Null(plan?.ExistingAliasEnd);
+    }
+
+    [Theory]
+    [InlineData(" c", " WHERE c.Id = 1", false)]
+    [InlineData(" AS [my alias]", " ON [my alias].Id = o.Id", true)]
+    [InlineData("\n/* keep */ AS [order]] alias]", " /* keep too */ ON 1 = 1", true)]
+    [InlineData(" AS [NOLOCK]", " ON 1 = 1", false)]
+    [InlineData(" AS NOLOCK", " ON 1 = 1", false)]
+    public async Task HintsFollowTheExistingAliasAndPrecedeExistingOn(string alias, string tail, bool autoAlias)
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+        const string prefix = "SELECT * FROM dbo.Orders o JOIN ";
+        const string partial = "[dbo].[Cust]";
+        const string table = "[dbo].[Customers]";
+        var plan = Plan(prefix + "|" + partial + "|" + alias + tail, table, enabled: autoAlias,
+            schemaForAutoJoin: schema, defaultHints: "NOLOCK");
+
+        Assert.NotNull(plan);
+        Assert.Null(plan.Alias);
+        Assert.Null(plan.Join);
+        Assert.Null(plan.JoinCondition);
+        Assert.Equal(prefix.Length + partial.Length + alias.Length, plan.ExistingAliasEnd);
+        var original = prefix + partial + alias + tail;
+        var committed = original.Insert(plan.ExistingAliasEnd!.Value, plan.HintClause)
+            .Remove(prefix.Length, partial.Length).Insert(prefix.Length, plan.Replacement(table));
+        Assert.Equal(prefix + table + alias + " WITH (NOLOCK)" + tail, committed);
+    }
+
+    [Fact]
+    public async Task HintsAndTheAutomaticConditionShareOnePlanWithCommaEdits()
+    {
+        var schema = await CustomersAndOrders()
+            .Object(3, "dbo", "Regions").Column(3, 1, "Id", "int")
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+        const string prefix = "SELECT * FROM dbo.Customers c WITH (NOLOCK), dbo.Regions r WITH (NOLOCK) JOIN ";
+        const string table = "dbo.Orders";
+        var plan = Plan(prefix + "|dbo.Or|", table, schemaForAutoJoin: schema, defaultHints: "NOLOCK");
+
+        Assert.NotNull(plan?.CommaEdits);
+        Assert.Null(plan.Join);
+        var committed = RewriteCommas(prefix + plan.Replacement(table), plan.CommaEdits);
+        Assert.Equal("SELECT * FROM dbo.Customers c WITH (NOLOCK) CROSS JOIN dbo.Regions r WITH (NOLOCK)" +
+                     " JOIN dbo.Orders o WITH (NOLOCK) ON o.CustomerId = c.Id", committed);
+    }
+
+    [Fact]
+    public async Task HintedSelfJoinUsesAUniqueAliasAndAnchorsSuggestionsAfterHints()
+    {
+        var schema = await new SampleSchema()
+            .Object(1, "dbo", "Customers").Column(1, 1, "Id", "int").PrimaryKey(1, "Id")
+            .Column(1, 2, "ParentId", "int").ForeignKey(10, "FK_Parent", 1, 1, ("ParentId", "Id"))
+            .LoadAsync();
+        const string prefix = "SELECT * FROM dbo.Customers c WITH (NOLOCK) LEFT JOIN ";
+        const string table = "dbo.Customers";
+        var plan = Plan(prefix + "|dbo.Cust|", table, schemaForAutoJoin: schema, defaultHints: "NOLOCK");
+
+        Assert.NotNull(plan?.Join);
+        Assert.Equal("dbo.Customers c2 WITH (NOLOCK)", plan.Replacement(table));
+        var text = prefix + plan.Replacement(table);
+        Assert.Equal(text.Length, plan.Join.ReplaceStart);
+        Assert.Equal("c2", JoinContextAnalyzer.Analyze(text, text.Length)?.Target.AliasText);
+        Assert.Contains(JoinSuggester.Suggest(plan.Join, schema), s => s.Condition == "c2.ParentId = c.Id");
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM | WITH (UPDLOCK)")]
+    [InlineData("SELECT * FROM | WITH (UPDLOCK NOWAIT)")]
+    [InlineData("SELECT * FROM | WITH (INDEX(IX_One, IX_Two))")]
+    [InlineData("SELECT * FROM | AS u WITH (UPDLOCK)")]
+    [InlineData("SELECT * FROM | AS u WITH (")]
+    [InlineData("SELECT * FROM | WITH")]
+    [InlineData("SELECT * FROM | (READPAST)")]
+    [InlineData("SELECT * FROM | (INDEX = IX_One)")]
+    [InlineData("SELECT * FROM | AS u (READPAST)")]
+    [InlineData("SELECT * FROM | u (NOEXPAND)")]
+    [InlineData("SELECT * FROM | OPTION (TABLE HINT (Customers, NOLOCK))")]
+    [InlineData("SELECT * FROM | u (")]
+    [InlineData("SELECT * FROM |() AS u")]
+    [InlineData("SELECT * FROM |(1) AS u")]
+    [InlineData("SELECT * FROM | (SELECT 1) AS u")]
+    [InlineData("SELECT * FROM |@Customers|")]
+    [InlineData("SELECT * FROM | FOR SYSTEM_TIME ALL")]
+    [InlineData("SELECT * FROM | TABLESAMPLE (10 PERCENT)")]
+    [InlineData("SELECT * FROM | AS")]
+    [InlineData("SELECT * FROM | AS [unfinished")]
+    [InlineData("SELECT * FROM | a b")]
+    [InlineData("SELECT * FROM | ON 1 = 1")]
+    [InlineData("SELECT * FROM , |")]
+    [InlineData("SELECT 1 JOIN |")]
+    [InlineData("SELECT * FROM dbo.Orders o WHERE o.Id = 1 JOIN |")]
+    [InlineData("SELECT * FROM dbo.Orders o WHERE o.Name IS DISTINCT FROM |")]
+    [InlineData("SELECT 1 AS a, |")]
+    [InlineData("SELECT * FROM dbo.Orders o CROSS APPLY |")]
+    [InlineData("SELECT 1 -- SELECT * FROM |")]
+    [InlineData("SELECT 'SELECT * FROM |'")]
+    [InlineData("/* SELECT * FROM | */")]
+    [InlineData("INSERT INTO dbo.Archive SELECT * FROM |")]
+    [InlineData("INSERT dbo.Archive SELECT * FROM (SELECT * FROM |) d")]
+    [InlineData("SELECT 1\nINSERT dbo.Archive SELECT * FROM |")]
+    [InlineData("SELECT 1\nDECLARE @value int = (SELECT MAX(Id) FROM |)")]
+    [InlineData("SELECT 1\nSET @value = (SELECT MAX(Id) FROM |)")]
+    [InlineData("SELECT * INTO dbo.Archive FROM |")]
+    [InlineData("SELECT (SELECT MAX(Id) FROM |) INTO dbo.Archive")]
+    [InlineData("UPDATE dbo.Orders SET Name = 'test' FROM |")]
+    [InlineData("UPDATE dbo.Orders SET Id = (SELECT MAX(Id) FROM |)")]
+    [InlineData("DELETE FROM dbo.Orders WHERE EXISTS (SELECT 1 FROM |)")]
+    [InlineData("MERGE dbo.Orders USING (SELECT * FROM |) AS s ON 1 = 1 WHEN MATCHED THEN DELETE;")]
+    [InlineData("CREATE VIEW dbo.v AS SELECT * FROM |")]
+    [InlineData("CREATE OR ALTER PROC dbo.p AS BEGIN SELECT 1; SELECT * FROM |; END")]
+    [InlineData("WITH q AS (SELECT * FROM |) INSERT dbo.Archive SELECT * FROM q")]
+    [InlineData("WITH q AS (SELECT * FROM |) UPDATE q SET Id = 1")]
+    [InlineData("WITH q AS (SELECT * FROM |)")]
+    public void SkipsHintsWhenTheSourceOrStatementIsUnsupported(string query)
+    {
+        Assert.Null(Plan(query, enabled: false, defaultHints: "NOLOCK, NOWAIT"));
+    }
+
+    [Theory]
+    [InlineData("WITH q AS (SELECT 1) SELECT * FROM |", "q")]
+    [InlineData("WITH a AS (SELECT 1), [Q] AS (SELECT 2) SELECT * FROM |", "[q]")]
+    [InlineData("WITH q AS (SELECT 1) SELECT * FROM dbo.Orders WHERE EXISTS (SELECT 1 FROM |)", "q")]
+    [InlineData("WITH a AS (SELECT 1), b AS (SELECT * FROM |) SELECT * FROM b", "a")]
+    [InlineData("WITH q AS (SELECT 1) SELECT * FROM q UNION ALL SELECT * FROM |", "q")]
+    public void SkipsCteReferences(string query, string source)
+    {
+        Assert.Null(Plan(query, source, enabled: false, defaultHints: "NOLOCK"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("NOLOCK, ROWLOCK")]
+    [InlineData("NOLOCK) OPTION (RECOMPILE")]
+    public void BlankOrInvalidHintsDoNotPreventAnAlias(string hints)
+    {
+        Assert.Null(Plan("SELECT * FROM |", enabled: false, defaultHints: hints));
+        Assert.Equal(new TableCompletionCommit("c"), Plan("SELECT * FROM |", defaultHints: hints));
+    }
+
+    [Fact]
+    public async Task ConfiguredHintsLeaveExistingHintsInPlaceWhenAnAliasIsGenerated()
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+
+        Assert.Equal(new TableCompletionCommit("o"), Plan("SELECT * FROM dbo.Customers c JOIN | WITH (UPDLOCK)",
+            "dbo.Orders", schemaForAutoJoin: schema, defaultHints: "NOLOCK"));
+    }
+
+    [Fact]
+    public void ChecksCancellationBeforeReadingTheBuffer()
+    {
+        Assert.Null(TableCompletion.Plan(100, (_, _) => throw new InvalidOperationException("Unexpected buffer read"),
+            20, 20, "dbo.Customers", autoAlias: false, defaultHints: "NOLOCK", cancellationToken: new CancellationToken(true)));
     }
 
     [Fact]
@@ -289,7 +496,7 @@ public class TableAliasCompletionTests
 
         var plan = Plan("SELECT * FROM dbo.Customers c CROSS JOIN dbo.Regions r JOIN |", "dbo.Orders", schemaForAutoJoin: schema);
 
-        Assert.Equal(new TableAliasCommit("o", JoinCondition: "o.CustomerId = c.Id"), plan);
+        Assert.Equal(new TableCompletionCommit("o", JoinCondition: "o.CustomerId = c.Id"), plan);
     }
 
     [Theory]
@@ -325,7 +532,7 @@ public class TableAliasCompletionTests
             .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
             .LoadAsync();
 
-        Assert.Equal(new TableAliasCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
+        Assert.Equal(new TableCompletionCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
     }
 
     [Theory]
@@ -339,7 +546,7 @@ public class TableAliasCompletionTests
         var query = "SELECT * FROM dbo.Customers c LEFT JOIN |dbo.Orders| " +
                     $"{innerJoin} dbo.Payments p ON p.ExternalOrderId = OrderId ON c.Id = CustomerId";
 
-        Assert.Equal(new TableAliasCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
+        Assert.Equal(new TableCompletionCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
     }
 
     [Fact]
@@ -441,7 +648,7 @@ public class TableAliasCompletionTests
             .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
             .LoadAsync();
 
-        Assert.Equal(new TableAliasCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
+        Assert.Equal(new TableCompletionCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
     }
 
     [Theory]
@@ -530,7 +737,7 @@ public class TableAliasCompletionTests
         Assert.NotNull(plan);
         if (qualifier is null)
         {
-            Assert.Equal(new TableAliasCommit("o"), plan);
+            Assert.Equal(new TableCompletionCommit("o"), plan);
             return;
         }
 
@@ -550,7 +757,7 @@ public class TableAliasCompletionTests
             .ForeignKey(11, "FK_Orders_Regions", 2, 3, ("RegionId", "Id"))
             .LoadAsync();
 
-        Assert.Equal(new TableAliasCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
+        Assert.Equal(new TableCompletionCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
     }
 
     [Theory]
@@ -642,8 +849,8 @@ public class TableAliasCompletionTests
         Assert.NotNull(context);
         Assert.Equal(CompletionKind.Objects, context.Kind);
         var end = CompletionContextAnalyzer.ReplaceEnd(text, caret, wholeName: true);
-        var plan = TableAliasCompletion.Plan(text, context.ReplaceStart, end, "[new].[Customer Addresses]", enabled: true);
-        Assert.Equal(new TableAliasCommit("ca"), plan);
+        var plan = TableCompletion.Plan(text, context.ReplaceStart, end, "[new].[Customer Addresses]", autoAlias: true);
+        Assert.Equal(new TableCompletionCommit("ca"), plan);
     }
 
     [Theory]
@@ -678,14 +885,15 @@ public class TableAliasCompletionTests
     [Fact]
     public void RejectsAnOversizedCompletionSpanBeforeReadingIt()
     {
-        Assert.Null(TableAliasCompletion.Plan(100_000, (_, _) => throw new InvalidOperationException("Unexpected buffer read"),
-            14, 100_000, "dbo.Orders", enabled: true));
+        Assert.Null(TableCompletion.Plan(100_000, (_, _) => throw new InvalidOperationException("Unexpected buffer read"),
+            14, 100_000, "dbo.Orders", autoAlias: true, cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [Theory]
-    [InlineData("SELECT * FROM ", "o")]
-    [InlineData("INSERT INTO ", null)]
-    public void CompletionNearTheStartReadsOnlyTheRelevantStatement(string header, string? alias)
+    [InlineData("SELECT * FROM ", true, null, "dbo.Orders o")]
+    [InlineData("SELECT * FROM ", false, "NOLOCK", "dbo.Orders WITH (NOLOCK)")]
+    [InlineData("INSERT INTO ", true, null, null)]
+    public void CompletionNearTheStartReadsOnlyTheRelevantStatement(string header, bool autoAlias, string? hints, string? expected)
     {
         var relevant = header + "dbo.Or;";
         var script = relevant + string.Concat(Enumerable.Repeat("\nSELECT OrderId FROM dbo.Orders;", 34_000));
@@ -695,16 +903,21 @@ public class TableAliasCompletionTests
             readThrough = Math.Max(readThrough, start + count);
             return script.Substring(start, count);
         };
-        var plan = TableAliasCompletion.Plan(script.Length, read, header.Length, relevant.Length - 1, "dbo.Orders", enabled: true);
+        const string table = "dbo.Orders";
+        var plan = TableCompletion.Plan(script.Length, read, header.Length, relevant.Length - 1, table, autoAlias,
+            defaultHints: hints, cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal(alias, plan?.Alias);
-        Assert.InRange(readThrough, 1, alias is null ? header.Length : 4096);
+        Assert.Equal(expected, plan?.Replacement(table));
+        Assert.InRange(readThrough, 1, expected is null ? header.Length : 4096);
     }
 
-    [Fact]
-    public void LargeUnterminatedRelevantStatementFallsBackBeforeGuessingAtLaterAliases()
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "NOLOCK")]
+    public void LargeUnterminatedRelevantStatementFallsBack(bool autoAlias, string? hints)
     {
-        Assert.Null(Plan("SELECT * FROM | /*" + new string('x', 70_000) + "*/ JOIN dbo.Orders c ON 1 = 1"));
+        Assert.Null(Plan("SELECT * FROM | /*" + new string('x', 70_000) + "*/ JOIN dbo.Orders c ON 1 = 1",
+            enabled: autoAlias, defaultHints: hints));
     }
 
     private static SampleSchema CustomersAndOrders() => new SampleSchema()
@@ -737,8 +950,8 @@ public class TableAliasCompletionTests
         return text;
     }
 
-    private static TableAliasCommit? Plan(string marked, string name = "dbo.Customers", bool enabled = true,
-        DatabaseSchema? schemaForAutoJoin = null)
+    private static TableCompletionCommit? Plan(string marked, string name = "dbo.Customers", bool enabled = true,
+        DatabaseSchema? schemaForAutoJoin = null, string? defaultHints = null)
     {
         var start = marked.IndexOf('|');
         var text = marked.Remove(start, 1);
@@ -752,7 +965,7 @@ public class TableAliasCompletionTests
             text = text.Remove(end, 1);
         }
 
-        return TableAliasCompletion.Plan(text, start, end, name, enabled, schemaForAutoJoin);
+        return TableCompletion.Plan(text, start, end, name, enabled, schemaForAutoJoin, defaultHints);
     }
 
     private static string Expand(string text)
@@ -785,18 +998,18 @@ public class TableAliasCompletionTests
 
         var end = CompletionContextAnalyzer.ReplaceEnd(text, caret, wholeName: true);
         Assert.Equal(caret, end);
-        var plan = TableAliasCompletion.Plan(text, context.ReplaceStart, end, table, enabled: true);
+        var plan = TableCompletion.Plan(text, context.ReplaceStart, end, table, autoAlias: true);
         Assert.NotNull(plan);
         Assert.Equal(prefix + table + " so2" + suffix,
             text[..context.ReplaceStart] + plan.Replacement(table) + text[end..]);
     }
 
-    private static (string Text, TableAliasCommit Plan) Commit(string text, string name, DatabaseSchema? schemaForAutoJoin = null)
+    private static (string Text, TableCompletionCommit Plan) Commit(string text, string name, DatabaseSchema? schemaForAutoJoin = null)
     {
         var context = CompletionContextAnalyzer.Analyze(text, text.Length);
         Assert.NotNull(context);
         Assert.Equal(CompletionKind.Objects, context.Kind);
-        var plan = TableAliasCompletion.Plan(text, context.ReplaceStart, text.Length, name, enabled: true, schemaForAutoJoin);
+        var plan = TableCompletion.Plan(text, context.ReplaceStart, text.Length, name, autoAlias: true, schemaForAutoJoin);
         Assert.NotNull(plan);
         return (text[..context.ReplaceStart] + plan.Replacement(name), plan);
     }

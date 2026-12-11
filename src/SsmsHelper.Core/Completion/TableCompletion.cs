@@ -3,21 +3,27 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using SsmsHelper.Core.Joins;
 using SsmsHelper.Core.Metadata;
 using SsmsHelper.Core.Parsing;
+using SsmsHelper.Core.Settings;
 
 namespace SsmsHelper.Core.Completion;
 
-public sealed record TableAliasCommit(string Alias, JoinContext? Join = null, string? JoinCondition = null,
-    IReadOnlyList<JoinCommaEdit>? CommaEdits = null)
+public sealed record TableCompletionCommit(string? Alias = null, JoinContext? Join = null, string? JoinCondition = null,
+    IReadOnlyList<JoinCommaEdit>? CommaEdits = null, string? Hints = null, int? ExistingAliasEnd = null)
 {
-    public string Replacement(string tableName) =>
-        tableName + " " + Alias + (JoinCondition is null ? string.Empty : " ON " + JoinCondition);
+    public string HintClause => Hints is null ? string.Empty : " WITH (" + Hints + ")";
+
+    public string Replacement(string tableName) => tableName +
+        (Alias is null ? string.Empty : " " + Alias) +
+        (ExistingAliasEnd is null ? HintClause : string.Empty) +
+        (JoinCondition is null ? string.Empty : " ON " + JoinCondition);
 }
 
-/// <summary>Plans an alias for a table or view accepted from the completion list.</summary>
-public static class TableAliasCompletion
+/// <summary>Plans the edits for a table or view accepted from the completion list.</summary>
+public static class TableCompletion
 {
     private static readonly HashSet<string> ComplexSources = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -26,15 +32,18 @@ public static class TableAliasCompletion
     };
 
     /// <param name="schemaForAutoJoin">Cached schema when automatic JOIN insertion is enabled.</param>
-    public static TableAliasCommit? Plan(string text, int start, int end, string tableName, bool enabled,
-        DatabaseSchema? schemaForAutoJoin = null) =>
-        Plan(text.Length, text.Substring, start, end, tableName, enabled, schemaForAutoJoin);
+    public static TableCompletionCommit? Plan(string text, int start, int end, string tableName, bool autoAlias,
+        DatabaseSchema? schemaForAutoJoin = null, string? defaultHints = null) =>
+        Plan(text.Length, text.Substring, start, end, tableName, autoAlias, schemaForAutoJoin, defaultHints);
 
     /// <summary>Reads snapshot ranges on demand so completion does not copy the whole editor buffer.</summary>
-    public static TableAliasCommit? Plan(int length, Func<int, int, string> read, int start, int end, string tableName,
-        bool enabled, DatabaseSchema? schemaForAutoJoin = null)
+    public static TableCompletionCommit? Plan(int length, Func<int, int, string> read, int start, int end, string tableName,
+        bool autoAlias, DatabaseSchema? schemaForAutoJoin = null, string? defaultHints = null,
+        CancellationToken cancellationToken = default)
     {
-        if (!enabled || start <= 0 || end < start || end > length || end - start > AliasStatement.MaxStatementLength)
+        var checkHints = TableHints.TryNormalize(defaultHints, out var hints) && hints.Length > 0;
+        if ((!autoAlias && !checkHints) || cancellationToken.IsCancellationRequested ||
+            start <= 0 || end < start || end > length || end - start > AliasStatement.MaxStatementLength)
         {
             return null;
         }
@@ -55,13 +64,13 @@ public static class TableAliasCompletion
             _ => false,
         };
         if (!coversNameEnd || !IsNameSpan(replacedTokens, replaced.Length) ||
-            AliasStatement.Read(length, read, start, end) is not { } statement)
+            AliasStatement.Read(length, read, start, end, checkHints, cancellationToken) is not { } statement)
         {
             return null;
         }
 
         return PlanInStatement(statement.Text, statement.Offset, start - statement.Offset, end - statement.Offset, tableName,
-            replacedTokens, statement.HasUse, statement.Complete, schemaForAutoJoin);
+            replacedTokens, statement.HasUse, statement.Complete, autoAlias, schemaForAutoJoin, statement.CheckHints ? hints : null);
     }
 
     private static bool EndsUnfinishedBracket(int length, Func<int, int, string> read, int end)
@@ -76,8 +85,9 @@ public static class TableAliasCompletion
                read(end, length - end).All(char.IsWhiteSpace);
     }
 
-    private static TableAliasCommit? PlanInStatement(string text, int offset, int start, int end, string tableName,
-        IReadOnlyList<SqlToken> replacedTokens, bool hasUse, bool complete, DatabaseSchema? schemaForAutoJoin)
+    private static TableCompletionCommit? PlanInStatement(string text, int offset, int start, int end, string tableName,
+        IReadOnlyList<SqlToken> replacedTokens, bool hasUse, bool complete, bool autoAlias, DatabaseSchema? schemaForAutoJoin,
+        string? hints)
     {
         // Analyze the accepted name in place, including the sources and any explicit alias to its right.
         var completed = text.Remove(start, end - start).Insert(start, tableName);
@@ -141,17 +151,34 @@ public static class TableAliasCompletion
 
         var source = sources[sourceIndex];
         var next = nameEnd + 1 < statementEnd ? tokens[nameEnd + 1] : null;
-        if (source.Reference.IsDerived || source.Reference.AliasText is not null ||
-            (source.Reference.IsJoined && sourceIndex == 0) ||
-            (source.End != nameEnd && next?.IsWord("WITH") != true) ||
+        if (source.Reference.IsDerived ||
+            (sourceIndex == 0 && !tokens[introducer].IsWord("FROM")) ||
             next?.IsPunctuation('.') == true || next?.IsWord("TABLESAMPLE") == true)
         {
             return null;
         }
 
-        if (!CanTrackQualifiers(tokens, scope, statementEnd, sources))
+        var sourceTail = source.End + 1 < statementEnd ? tokens[source.End + 1] : null;
+        var hasAlias = source.Reference.AliasText is not null;
+        var canGenerateAlias = autoAlias && !hasAlias && (source.End == nameEnd || source.HasHints);
+        var canAddHints = hints is not null && complete && select && !source.HasHints &&
+            (hasAlias || source.End == nameEnd) && source.NamePartCount <= 4 &&
+            TableSources.CanFollowTableSource(sourceTail) &&
+            (sourceTail?.IsWord("ON") != true || (source.Reference.IsJoined && !TableSources.IsCrossJoin(tokens, nameStart))) &&
+            (!hasAlias || IsReliableAlias(tokens, source.End)) &&
+            IsSelectStatement(completed, tokens, source);
+        if ((!canGenerateAlias && !canAddHints) || !CanTrackQualifiers(tokens, scope, statementEnd, sources))
         {
             return null;
+        }
+
+        var plan = canAddHints
+            ? new TableCompletionCommit(Hints: hints,
+                ExistingAliasEnd: hasAlias ? offset + tokens[source.End].End - (insertedEnd - end) : null)
+            : null;
+        if (!canGenerateAlias)
+        {
+            return plan;
         }
 
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -174,12 +201,12 @@ public static class TableAliasCompletion
         if (UsesQualifier(tokens, scope, nameStart, objectName) ||
             UsesQualifier(tokens, nameEnd + 1, statementEnd, objectName))
         {
-            return null;
+            return plan;
         }
 
         if (!TryReserveEnclosingQualifiers(completed, tokens, scope, taken, complete))
         {
-            return null;
+            return plan;
         }
 
         var initials = Initials(objectName);
@@ -189,13 +216,15 @@ public static class TableAliasCompletion
             candidate = initials + suffix.ToString(CultureInfo.InvariantCulture);
         }
 
+        plan = (plan ?? new TableCompletionCommit()) with { Alias = candidate };
+
         // A later operand in this group can belong to a right-nested JOIN, with its ON clauses farther right.
         var continuesJoin = sourceIndex + 1 < sources.Count && sources[sourceIndex + 1].Group == source.Group;
         var suggestJoin = source.Reference.IsJoined && !TableSources.IsCrossJoin(tokens, nameStart) &&
-                          !continuesJoin && !TableSources.StartsJoinContinuation(next);
+                          !continuesJoin && !source.HasHints && !TableSources.StartsJoinContinuation(next);
         if (!suggestJoin || !IsCatalogSource(source) || hasUse)
         {
-            return new TableAliasCommit(candidate);
+            return plan;
         }
 
         var joinOperands = TableSources.PreviousJoinOperands(sources, sourceIndex).ToList();
@@ -214,17 +243,17 @@ public static class TableAliasCompletion
         var catalogOperands = new HashSet<TableReference>(operands.Where(IsCatalogSource).Select(s => s.Reference));
         if (catalogOperands.Count == 0)
         {
-            return new TableAliasCommit(candidate);
+            return plan;
         }
 
         var target = source.Reference with { AliasText = candidate };
         if (JoinSuggester.HasConflictingExposedNames(sources.Select((s, i) => i == sourceIndex ? target : s.Reference)))
         {
-            return new TableAliasCommit(candidate);
+            return plan;
         }
 
         var join = new JoinContext(JoinContextKind.AfterJoinTarget, target,
-            operands.Select(s => s.Reference).ToList(), offset + insertedEnd + 1 + candidate.Length, string.Empty, " ON ")
+            operands.Select(s => s.Reference).ToList(), offset + start + plan.Replacement(tableName).Length, string.Empty, " ON ")
         {
             CatalogOperands = catalogOperands,
             CommaOperands = commaOperands,
@@ -234,13 +263,104 @@ public static class TableAliasCompletion
             joinOperands.Any(operand => !IsCatalogSource(operand) ||
                                         JoinSuggester.Resolve(operand.Reference, schemaForAutoJoin, "dbo") is null))
         {
-            return new TableAliasCommit(candidate, join);
+            return plan with { Join = join };
         }
 
         var foreignKey = JoinSuggester.FindOnlyForeignKey(join, schemaForAutoJoin);
         return foreignKey is null
-            ? new TableAliasCommit(candidate, join)
-            : new TableAliasCommit(candidate, JoinCondition: foreignKey.Condition, CommaEdits: foreignKey.CommaEdits);
+            ? plan with { Join = join }
+            : plan with { JoinCondition = foreignKey.Condition, CommaEdits = foreignKey.CommaEdits };
+    }
+
+    // The local SELECT scope can be inside an INSERT, a module definition, or a CTE whose main statement writes.
+    // The statement reader retains a leading WITH, including CTE names that can shadow unqualified table names.
+    private static bool IsSelectStatement(string text, IReadOnlyList<SqlToken> tokens, TableSource source)
+    {
+        var i = 0;
+        if (tokens[i].IsWord("WITH"))
+        {
+            do
+            {
+                if (++i >= tokens.Count || !TableSources.IsNamePart(tokens[i]) ||
+                    (source.NamePartCount == 1 && string.Equals(tokens[i].Value, source.Reference.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return false;
+                }
+
+                i++;
+                if (i < tokens.Count && tokens[i].IsPunctuation('('))
+                {
+                    i = TableSources.SkipGroup(tokens, i, tokens.Count);
+                }
+
+                if (i + 1 >= tokens.Count || !tokens[i].IsWord("AS") || !tokens[i + 1].IsPunctuation('('))
+                {
+                    return false;
+                }
+
+                i = TableSources.SkipGroup(tokens, i + 1, tokens.Count);
+            }
+            while (i < tokens.Count && tokens[i].IsPunctuation(','));
+        }
+
+        if (i >= tokens.Count || !tokens[i].IsWord("SELECT"))
+        {
+            return false;
+        }
+
+        while (true)
+        {
+            var end = CompletionContextAnalyzer.StatementEnd(text, tokens, i + 1);
+            for (i++; i < end; i++)
+            {
+                if (tokens[i].IsWord("INTO"))
+                {
+                    return false;
+                }
+
+                if (tokens[i].IsWord("OPTION") && i + 1 < end && tokens[i + 1].IsPunctuation('('))
+                {
+                    var optionEnd = TableSources.SkipGroup(tokens, i + 1, end);
+                    for (i += 2; i + 1 < optionEnd; i++)
+                    {
+                        if (tokens[i].IsWord("TABLE") && tokens[i + 1].IsWord("HINT"))
+                        {
+                            return false;
+                        }
+                    }
+
+                    i = optionEnd - 1;
+                }
+                else if (tokens[i].IsPunctuation('('))
+                {
+                    i = TableSources.SkipGroup(tokens, i, end) - 1;
+                }
+            }
+
+            if (source.Start < end)
+            {
+                return true;
+            }
+
+            // A retained CTE header can precede multiple SELECT branches of the same statement.
+            if (end == tokens.Count || !tokens[end].IsWord("SELECT"))
+            {
+                return false;
+            }
+
+            var separator = tokens[end - 1].IsWord("ALL") ? tokens[end - 2] : tokens[end - 1];
+            if (!(separator.IsWord("UNION") || separator.IsWord("EXCEPT") || separator.IsWord("INTERSECT")))
+            {
+                return false;
+            }
+        }
+    }
+
+    private static bool IsReliableAlias(IReadOnlyList<SqlToken> tokens, int alias)
+    {
+        var token = tokens[alias];
+        return SqlLexicalContext.IsCode(token.Text, token.Text.Length) &&
+               (token.Kind != SqlTokenKind.Word || tokens[alias - 1].IsWord("AS") || !TableHints.IsLegacyHint(token.Value));
     }
 
     private static bool IsTableIntroducer(SqlToken? token) =>

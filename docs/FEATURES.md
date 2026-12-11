@@ -5,6 +5,7 @@ package `SsmsHelper.Ssms21.vsix`, best effort).
 
 - [Completion list](#completion-list)
 - [Automatic table aliases](#automatic-table-aliases)
+- [Automatic table hints](#automatic-table-hints)
 - [Snippets](#snippets)
 - [JOIN helper](#join-helper)
 - [INSERT helper](#insert-helper)
@@ -174,6 +175,44 @@ tables already in scope for the `ON` clause, and are computed when the picker is
 Automatic insertion is skipped if distinct names in the cached catalog differ only by letter case.
 When two sources expose the same table name, add an alias to distinguish them before requesting a JOIN condition.
 This also applies to same-named tables in different schemas or databases.
+
+## Automatic table hints
+
+Under **Tools > Options > SSMS Helper > General > Helpers**, enable **Automatically insert table hints**.
+The option is off by default and uses the SSMS Helper completion list. **Default table hints** starts at
+`NOLOCK`. Enter a comma-separated list such as `NOLOCK, NOWAIT`, or leave it blank to insert no hints.
+
+Pick a table or view with **Enter** or **Tab** after `FROM`, `JOIN`, or a comma between FROM sources.
+With hints enabled, the first pick below inserts the default hint without an alias. With aliases also enabled
+and the custom list configured, the second pick includes both keywords.
+
+```sql
+SELECT * FROM dbo.Customers WITH (NOLOCK);
+SELECT * FROM dbo.Customers c WITH (NOLOCK, NOWAIT);
+```
+
+Hints go after an existing or generated alias, including an alias written with `AS`. With all three
+automatic options enabled and a single matching foreign key, the JOIN pick includes the alias, hints, and
+`ON` condition in one undoable edit, along with any required comma conversions.
+
+```sql
+SELECT *
+FROM dbo.Customers c WITH (NOLOCK)
+INNER JOIN dbo.Orders o WITH (NOLOCK) ON o.CustomerId = c.Id;
+```
+
+- Picks preserve existing `ON` clauses and existing hints, including legacy syntax such as `(NOLOCK)`.
+  An explicit `TABLE HINT` query option also suppresses automatic hints when it is in the analyzed query.
+- Bracketed names, self-joins, subqueries, and multiple FROM sources are supported. Hints are skipped for
+  CTE references, derived tables, table-valued functions, table variables, and ambiguous sources.
+  The helper checks up to 65,536 characters of the containing statement.
+- Hints apply only to completion picks in SELECT queries. SELECT INTO, write statements, and DDL are
+  excluded. The query text changes only when you accept a completion.
+- The setting accepts supported hint keywords without arguments. The Options dialog rejects malformed,
+  duplicate, and known conflicting combinations. SQL Server still checks whether the chosen hints apply
+  to the object and transaction. For example, `NOEXPAND` applies to indexed views.
+- **`NOLOCK` permits dirty and potentially inconsistent reads**, including data that later rolls back and
+  rows that can appear twice or be missed. [Microsoft’s SQL Server table hint reference](https://learn.microsoft.com/en-us/sql/t-sql/queries/hints-transact-sql-table#readuncommitted).
 
 ## Snippets
 
@@ -624,6 +663,8 @@ This changes every row. Run anyway?
 |---|---|---|
 | Completion list | On | Our list after `FROM ` / `JOIN ` / `INTO ` / `UPDATE ` / `EXEC ` / `TRUNCATE TABLE ` / `MERGE `, `SET `, `WHERE ` / `HAVING ` / `ORDER BY ` / `GROUP BY `, the SELECT list (with a FROM), `SELECT * `. Off: SSMS's list everywhere |
 | Automatically generate table aliases | Off | Add a unique alias to a table or view picked from the completion list after `FROM` or `JOIN` |
+| Automatically insert table hints | Off | Add the default hints to eligible table or view picks in SELECT queries |
+| Default table hints | `NOLOCK` | Comma-separated hint keywords. Blank inserts no hints |
 | Automatically insert unambiguous JOIN conditions | Off | Include `ON` in a JOIN table pick with an automatic alias and exactly one distinct foreign-key condition |
 | Snippets | On | Tab expands `ssf`, `ii`, `upd`, `df`, `bt`, ... |
 | JOIN list opens automatically | On | The join conditions after `JOIN table alias ` and `ON ` (in the completion list, or the JOIN list when that is off). Off: use the Suggest Join command or Ctrl+J |
