@@ -374,6 +374,19 @@ public class CompletionContextAnalyzerTests
     }
 
     [Fact]
+    public void JoinConditionsAfterTableHints()
+    {
+        const string query = "SELECT * FROM dbo.Games g WITH (NOLOCK) JOIN dbo.GameRecords gr WITH (NOLOCK) |";
+        var context = Analyze(query);
+
+        Assert.NotNull(context);
+        Assert.Equal(CompletionKind.JoinConditions, context.Kind);
+        Assert.Equal(query.IndexOf('|'), context.ReplaceStart);
+        Assert.Equal("dbo.GameRecords gr, dbo.Games g", Tables(context));
+        Assert.Equal("ON ", context.Join!.Prefix);
+    }
+
+    [Fact]
     public void JoinConditions_JoinedTableFirst_ThenTheNearestEarlierOnes()
     {
         var context = Analyze("SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON o.CustomerId = c.CustomerId JOIN dbo.OrderLines l ON |")!;

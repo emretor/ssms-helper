@@ -536,6 +536,30 @@ public class TableAliasCompletionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TablePickAboveExistingJoinOffersItsOwnCondition(bool autoInsert)
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+        const string query = "SELECT * FROM dbo.Customers c\nJOIN |\nLEFT JOIN dbo.Items i ON i.CustomerId = c.Id";
+        var plan = Plan(query, "dbo.Orders", schemaForAutoJoin: autoInsert ? schema : null);
+
+        Assert.NotNull(plan);
+        Assert.Equal("o", plan.Alias);
+        if (autoInsert)
+        {
+            Assert.Equal("o.CustomerId = c.Id", plan.JoinCondition);
+        }
+        else
+        {
+            Assert.NotNull(plan.Join);
+            Assert.Equal("o.CustomerId = c.Id", Assert.Single(JoinSuggester.Suggest(plan.Join, schema)).Condition);
+        }
+    }
+
+    [Theory]
     [InlineData("INNER JOIN")]
     [InlineData("INNER MERGE JOIN")]
     public async Task ReSelectingTheLeftOperandOfARightNestedJoinDoesNotAddAnOn(string innerJoin)

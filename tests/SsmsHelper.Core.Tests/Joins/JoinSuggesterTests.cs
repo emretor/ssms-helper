@@ -19,6 +19,47 @@ public class JoinSuggesterTests
         (await Suggest(marked, sample)).Select(s => s.Condition).ToArray();
 
     [Fact]
+    public async Task ForeignKeyUsesTheJoinedGroupsOwnAlias()
+    {
+        var sample = new SampleSchema()
+            .Object(1, "dbo", "Players").Column(1, 1, "Id")
+            .Object(2, "dbo", "GameRecords").Column(2, 1, "PlayerId")
+            .Object(3, "dbo", "Games").Column(3, 1, "PlayerId")
+            .ForeignKey(10, "FK_Records_Players", 2, 1, ("PlayerId", "Id"))
+            .ForeignKey(11, "FK_Games_Players", 3, 1, ("PlayerId", "Id"));
+
+        Assert.Equal(new[] { "p.Id = gr.PlayerId" }, await Conditions(
+            "SELECT * FROM dbo.Games g LEFT JOIN (dbo.GameRecords gr INNER JOIN dbo.Players p |", sample));
+    }
+
+    [Fact]
+    public async Task ForeignKeyUsesTheTemporalTableAlias()
+    {
+        var sample = new SampleSchema()
+            .Object(1, "dbo", "Players").Column(1, 1, "Id")
+            .Object(2, "dbo", "Ratings").Column(2, 1, "PlayerId")
+            .ForeignKey(10, "FK_Ratings_Players", 2, 1, ("PlayerId", "Id"));
+
+        Assert.Equal(new[] { "p.Id = r.PlayerId" }, await Conditions(
+            "SELECT * FROM dbo.Ratings FOR SYSTEM_TIME AS OF '2026-12-01' r JOIN dbo.Players p |", sample));
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM dbo.Games g\nJOIN dbo.GameRecords gr |\nLEFT JOIN dbo.Matches m ON m.GameId = g.Id")]
+    [InlineData("SELECT * FROM dbo.Games g WITH (NOLOCK) JOIN dbo.GameRecords gr WITH (NOLOCK) |")]
+    public async Task ForeignKeyForNewOrHintedJoin(string marked)
+    {
+        var sample = new SampleSchema()
+            .Object(1, "dbo", "Games").Column(1, 1, "Id")
+            .Object(2, "dbo", "GameRecords").Column(2, 1, "GameId")
+            .ForeignKey(10, "FK_Records_Games", 2, 1, ("GameId", "Id"));
+
+        var suggestion = Assert.Single(await Suggest(marked, sample));
+        Assert.Equal(JoinSuggestionKind.ForeignKey, suggestion.Kind);
+        Assert.Equal("gr.GameId = g.Id", suggestion.Condition);
+    }
+
+    [Fact]
     public async Task ChildJoinedToParent()
     {
         var suggestions = await Suggest("FROM dbo.Customers c JOIN dbo.Orders o ON |");

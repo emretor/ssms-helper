@@ -23,6 +23,60 @@ public class JoinContextAnalyzerTests
     }
 
     [Fact]
+    public void NestedJoinInParens()
+    {
+        var context = Analyze("SELECT * FROM dbo.A a LEFT JOIN (dbo.B b INNER JOIN dbo.C c |");
+
+        Assert.NotNull(context);
+        Assert.Equal(JoinContextKind.AfterJoinTarget, context.Kind);
+        Assert.Equal("dbo.C c", Describe(context.Target));
+        Assert.Equal("ON ", context.Prefix);
+    }
+
+    [Fact]
+    public void JoinAfterForSystemTime()
+    {
+        var context = Analyze("SELECT * FROM dbo.T FOR SYSTEM_TIME AS OF @d t JOIN dbo.U u |");
+
+        Assert.NotNull(context);
+        Assert.Equal(JoinContextKind.AfterJoinTarget, context.Kind);
+        Assert.Equal("dbo.U u", Describe(context.Target));
+        Assert.Equal("ON ", context.Prefix);
+    }
+
+    [Fact]
+    public void NewJoinAboveExistingJoin()
+    {
+        var context = Analyze("SELECT * FROM dbo.Orders o\nJOIN dbo.Customers c |\nLEFT JOIN dbo.Items i ON i.OrderId = o.Id");
+
+        Assert.NotNull(context);
+        Assert.Equal(JoinContextKind.AfterJoinTarget, context.Kind);
+        Assert.Equal("dbo.Customers c", Describe(context.Target));
+        Assert.Equal("dbo.Orders o", Describe(Assert.Single(context.Previous)));
+        Assert.Equal("ON ", context.Prefix);
+    }
+
+    [Theory]
+    [InlineData(1999, "WHERE x = 1")]
+    [InlineData(2000, "")]
+    [InlineData(2001, "WHERE x = 1")]
+    public void ExhaustedLookAheadDoesNotImplyOn(int spaces, string suffix)
+    {
+        var context = Analyze("SELECT * FROM dbo.A a JOIN dbo.B b |" + new string(' ', spaces) + suffix);
+
+        Assert.NotNull(context);
+        Assert.Equal("ON ", context.Prefix);
+    }
+
+    [Theory]
+    [InlineData("ON b.AId = a.Id")]
+    [InlineData("JOIN C c ON c.BId = b.Id ON b.AId = a.Id")]
+    public void ExistingOnBelongsToCurrentJoin(string suffix)
+    {
+        Assert.Null(Analyze("SELECT * FROM A a JOIN B b |\n" + suffix));
+    }
+
+    [Fact]
     public void AfterOn_WithSpace()
     {
         var context = Analyze("SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON |")!;

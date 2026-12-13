@@ -81,6 +81,18 @@ public class JoinPopupRulesTests
         Assert.False(JoinPopupRules.ListOpensOnTyping(null));
     }
 
+    [Theory]
+    [InlineData("JOIN dbo.GameRecords gr WITH (NOLOCK) ")]
+    [InlineData("JOIN dbo.GameRecords WITH (NOLOCK) ")]
+    public void SpaceAfterTableHintsOpensJoinSuggestions(string header)
+    {
+        var context = Analyze("SELECT * FROM dbo.Games g WITH (NOLOCK) " + header + "|");
+
+        Assert.True(JoinPopupRules.MayEndJoinHeader(header));
+        Assert.True(JoinPopupRules.ShouldAutoOpen(context));
+        Assert.True(JoinPopupRules.ListOpensOnTyping(context));
+    }
+
     [Fact]
     public void ShouldAutoOpen_NoContext()
     {
