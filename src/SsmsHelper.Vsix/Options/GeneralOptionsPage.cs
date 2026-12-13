@@ -58,7 +58,7 @@ public sealed class GeneralOptionsPage : DialogPage
 
     [Category(Helpers)]
     [DisplayName("JOIN list opens automatically")]
-    [Description("Open the list of ON conditions after \"JOIN table alias \" and after \"ON \". The Suggest Join command works either way.")]
+    [Description("Open the list of ON conditions after a JOIN alias, table hints or ON. The Suggest Join command works either way.")]
     [DefaultValue(true)]
     public bool JoinAutoOpen { get; set; } = true;
 

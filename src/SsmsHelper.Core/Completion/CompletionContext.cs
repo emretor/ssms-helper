@@ -352,9 +352,9 @@ public static class CompletionContextAnalyzer
     /// </summary>
     private static CompletionContext? JoinConditions(string text, IReadOnlyList<SqlToken> tokens, int anchor, bool typedName, int caret, int replaceStart)
     {
-        // Cheap pre-check: the anchor is ON, or a name right after "JOIN name[.name] [AS]".
+        // Only analyze ON, a JOIN name/alias, or the end of a table hint list.
         var a = tokens[anchor];
-        if (!a.IsWord("ON") && (typedName || !a.IsIdentifier || !JoinShortlyBefore(tokens, anchor)))
+        if (!a.IsWord("ON") && (typedName || !JoinShortlyBefore(tokens, anchor)))
         {
             return null;
         }
@@ -377,8 +377,27 @@ public static class CompletionContextAnalyzer
 
     private static bool JoinShortlyBefore(IReadOnlyList<SqlToken> tokens, int anchor)
     {
-        // "JOIN [Sales].[dbo].[Order Lines] AS l": at most 7 tokens from JOIN to the alias.
-        for (var i = anchor; i >= 0 && i >= anchor - 7; i--)
+        if (tokens[anchor].IsPunctuation(')'))
+        {
+            // Skip the entire hint list, including nested INDEX(...) or FORCESEEK(...) arguments.
+            var open = JoinContextAnalyzer.FindOpenGroup(tokens, anchor);
+            if (open < 1)
+            {
+                return false;
+            }
+
+            anchor = tokens[open - 1].IsWord("WITH") ? open - 2 : open - 1;
+        }
+
+        if (anchor < 0 || !tokens[anchor].IsIdentifier)
+        {
+            return false;
+        }
+
+        // A four-part name plus AS and alias can take nine tokens. FOR SYSTEM_TIME CONTAINED IN
+        // (@lo, @hi) adds at most nine more. The source parser checks the actual syntax.
+        const int maxTargetTokens = 18;
+        for (var i = anchor; i >= 0 && i >= anchor - maxTargetTokens; i--)
         {
             if (tokens[i].IsWord("JOIN"))
             {

@@ -126,7 +126,8 @@ internal sealed class SqlCompletionSource : IAsyncCompletionSource
 
         var snapshot = triggerLocation.Snapshot;
         var start = Math.Max(0, triggerLocation.Position - CompletionContextAnalyzer.Window);
-        var end = Math.Min(snapshot.Length, triggerLocation.Position + CompletionContextAnalyzer.Window);
+        // Keep one boundary character so the JOIN look-ahead can distinguish ON from a clipped longer word.
+        var end = Math.Min(snapshot.Length, triggerLocation.Position + CompletionContextAnalyzer.Window + 1);
         var window = snapshot.GetText(start, end - start);
         var context = CompletionContextAnalyzer.Analyze(window, triggerLocation.Position - start, start);
         if (context?.Kind == CompletionKind.Clauses)

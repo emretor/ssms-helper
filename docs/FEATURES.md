@@ -1,6 +1,6 @@
 # SSMS Helper features
 
-What every feature does, how to trigger it, and what to expect. Version 0.13.36, SSMS 22 (SSMS 21: separate
+What every feature does, how to trigger it, and what to expect. Version 0.13.37, SSMS 22 (SSMS 21: separate
 package `SsmsHelper.Ssms21.vsix`, best effort).
 
 - [Completion list](#completion-list)
@@ -46,7 +46,7 @@ type). It opens **right after the space**, without Ctrl+J:
 | `... HAVING ` (and after `AND ` / `OR ` / `(`) | The same columns |
 | `SELECT ` / `SELECT DISTINCT ` / `SELECT TOP (10) ` and after each `, ` in the SELECT list, **when the query already has a FROM** (going back into `SELECT  FROM dbo.Orders o`) | The columns of the FROM tables. Without a FROM yet, inside a function call (`ISNULL(a, `) and for `@variables`, SSMS's own list |
 | `ORDER BY o.OrderDate ` (after a column, a number or a function call) | `DESC` / `ASC`. Not selected until you type: **Tab** picks, **Enter** is still a new line |
-| `JOIN dbo.Orders o ` / `... ON ` | The [JOIN helper's](#join-helper) conditions first, then the columns of every table so far (the joined table first) |
+| `JOIN dbo.Orders o ` / `JOIN dbo.Orders o WITH (NOLOCK) ` / `... ON ` | The [JOIN helper's](#join-helper) conditions first, then the columns of every table so far (the joined table first) |
 | `... ON o.CustomerId = ` (and after `AND ` / `OR ` / `( ` in the ON condition) | The columns of the tables so far, the joined table first |
 | `o.` (an alias or table name of the statement, anywhere: SELECT list, WHERE, ...) | The columns of that table, right after the dot |
 | `SELECT * ` | Keywords: `FROM`, `INTO`, then statement keywords |
@@ -285,10 +285,16 @@ Suggests `ON` conditions from the database's foreign keys.
 The list opens by itself when you type a space:
 
 - after an alias: `SELECT * FROM dbo.Customers c JOIN dbo.Orders o ` (the chosen condition is inserted with `ON `)
+- after the closing parenthesis of table hints, as in `JOIN dbo.Orders o WITH (NOLOCK, NOWAIT) `, with or without an alias
 - after `ON`: `SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON `
 
 It does not open after a table without an alias (`JOIN dbo.Orders `), because you are probably about to type one.
 Use **Tools > SSMS Helper > Suggest Join** to open it anywhere after `JOIN table` or `ON`.
+
+You can add a JOIN above an existing one. The helper looks ahead up to 2,000 characters for an `ON` that
+belongs to the current JOIN. In `A JOIN B JOIN C ON ... ON ...`, the first `ON` belongs to C and the second to B.
+Inside a parenthesized JOIN group, suggestions use the tables in that group. A temporal table keeps the alias
+written after `FOR SYSTEM_TIME`.
 
 With the [completion list](#completion-list) on (the default), the conditions are the top of that list, and
 the columns of every table in the query so far follow them, the joined table first, then the nearest earlier
@@ -673,7 +679,7 @@ This changes every row. Run anyway?
 | Default table hints | `NOLOCK` | Comma-separated hint keywords. Blank inserts no hints |
 | Automatically insert unambiguous JOIN conditions | Off | Include `ON` in a JOIN table pick with an automatic alias and exactly one distinct foreign-key condition |
 | Snippets | On | Tab expands `ssf`, `ii`, `upd`, `df`, `bt`, ... |
-| JOIN list opens automatically | On | The join conditions after `JOIN table alias ` and `ON ` (in the completion list, or the JOIN list when that is off). Off: use the Suggest Join command or Ctrl+J |
+| JOIN list opens automatically | On | The join conditions after a JOIN alias, table hints or `ON ` (in the completion list, or the JOIN list when that is off). Off: use the Suggest Join command or Ctrl+J |
 | INSERT helper | On | Tab / Shift+Enter / IntelliSense pick after `INSERT INTO table` |
 | Expand SELECT * | On | Tab / Shift+Enter right after the `*` |
 | EXEC helper | On | Tab / Shift+Enter / IntelliSense pick after `EXEC procedure` |

@@ -386,6 +386,44 @@ public class CompletionContextAnalyzerTests
         Assert.Equal("ON ", context.Join!.Prefix);
     }
 
+    [Theory]
+    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK) |", "dbo.Orders o, dbo.Customers c")]
+    [InlineData("FROM A a JOIN B WITH (NOLOCK) |", "B, A a")]
+    [InlineData("FROM A a JOIN B AS [b] WITH (NOLOCK, NOWAIT)  |", "B [b], A a")]
+    [InlineData("FROM A a JOIN B b (NOLOCK) |", "B b, A a")]
+    [InlineData("FROM A a JOIN B b\nWITH /* hint */ (\nINDEX (ix, iy), ROWLOCK\n)\t |", "B b, A a")]
+    [InlineData("FROM A a JOIN B b WITH (FORCESEEK (ix (Id, Code))) /* done */ |", "B b, A a")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK) |\nLEFT JOIN C c ON c.Id = a.Id", "B b, A a")]
+    [InlineData("FROM X x JOIN (A a JOIN B b |) ON x.Id = b.Id", "B b, A a")]
+    [InlineData("FROM A FOR SYSTEM_TIME AS OF @d a JOIN B b |", "B b, A a")]
+    [InlineData("FROM A a JOIN dbo.B FOR SYSTEM_TIME AS OF @d b |", "dbo.B b, A a")]
+    [InlineData("FROM A a JOIN dbo.B FOR SYSTEM_TIME CONTAINED IN (@lo, @hi) AS b WITH (NOLOCK) |", "dbo.B b, A a")]
+    public void JoinListUsesOnlyTheCurrentOperands(string marked, string expected)
+    {
+        var context = Analyze(marked);
+
+        Assert.NotNull(context);
+        Assert.Equal(CompletionKind.JoinConditions, context.Kind);
+        Assert.Equal(expected, Tables(context));
+        Assert.Equal("ON ", context.Join!.Prefix);
+        Assert.Equal(marked.IndexOf('|'), context.ReplaceStart);
+    }
+
+    [Theory]
+    [InlineData("FROM A a JOIN B b WITH ( |")]
+    [InlineData("FROM A a JOIN B b WITH (INDEX (ix, iy) |")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK, |")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK) | /* keep */ ON a.Id = b.Id")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK) | JOIN C c ON c.Id = b.Id ON a.Id = b.Id")]
+    [InlineData("FROM A a JOIN B b ON COALESCE(a.Id, 0) |")]
+    [InlineData("FROM A a JOIN dbo.F(@n) |")]
+    [InlineData("FROM A a CROSS JOIN B b WITH (NOLOCK) |")]
+    [InlineData("FROM A a WITH (NOLOCK) |")]
+    public void NoJoinListInsideHintsOrAfterUnrelatedGroups(string marked)
+    {
+        Assert.NotEqual(CompletionKind.JoinConditions, Analyze(marked)?.Kind);
+    }
+
     [Fact]
     public void JoinConditions_JoinedTableFirst_ThenTheNearestEarlierOnes()
     {
@@ -399,7 +437,8 @@ public class CompletionContextAnalyzerTests
     [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o|")]          // typing the alias
     [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON|")]       // no space yet
     [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON o.CustomerId |")]
-    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK) |")]
+    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK |")]
+    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK)|")] // no space yet
     [InlineData("SELECT * FROM dbo.Customers c |")]                          // no JOIN
     public void JoinConditions_NotHere(string text)
     {

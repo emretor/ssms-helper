@@ -250,6 +250,9 @@ public class TableAliasCompletionTests
             defaultHints: hints ? HelperSettings.Default.DefaultTableHints : null);
 
         Assert.Equal(expected, plan?.Replacement(table) ?? table);
+        var text = prefix + expected + " ";
+        var context = CompletionContextAnalyzer.Analyze(text, text.Length);
+        Assert.Equal((aliases || hints) && !(aliases && join), JoinPopupRules.ListOpensOnTyping(context?.Join));
         if (aliases && !join)
         {
             Assert.Equal(prefix.Length + expected.Length, plan?.Join?.ReplaceStart);
@@ -557,6 +560,19 @@ public class TableAliasCompletionTests
             Assert.NotNull(plan.Join);
             Assert.Equal("o.CustomerId = c.Id", Assert.Single(JoinSuggester.Suggest(plan.Join, schema)).Condition);
         }
+    }
+
+    [Theory]
+    [InlineData("JOIN dbo.Payments p ON p.Output = OrderId ON c.Id = CustomerId")]
+    [InlineData("JOIN dbo.Payments p ON p.Window = OrderId ON c.Id = CustomerId")]
+    public async Task ColumnNamesInNestedConditionsCannotHideTheOuterOn(string suffix)
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+
+        var plan = Plan("SELECT * FROM dbo.Customers c LEFT JOIN |dbo.Orders| " + suffix, "dbo.Orders", schemaForAutoJoin: schema);
+        Assert.Equal(new TableCompletionCommit("o"), plan);
     }
 
     [Theory]

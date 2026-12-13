@@ -170,7 +170,7 @@ internal sealed class JoinSuggestionController
         Show(context, manual: true);
     }
 
-    /// <summary>Cheap current-line pre-check (see <see cref="JoinPopupRules.MayEndJoinHeader"/>) before the full analysis.</summary>
+    /// <summary>Check the current line or a bounded window for multiline hints before the full analysis.</summary>
     private bool MayEndJoinHeader()
     {
         var caret = _view.Caret.Position.Point.GetPoint(_view.TextBuffer, PositionAffinity.Predecessor);
@@ -181,7 +181,22 @@ internal sealed class JoinSuggestionController
 
         var line = caret.Value.GetContainingLine();
         var before = caret.Value.Position - line.Start.Position;
-        return before >= 3 && JoinPopupRules.MayEndJoinHeader(caret.Value.Snapshot.GetText(line.Start.Position, before));
+        var snapshot = caret.Value.Snapshot;
+        if (before >= 3 && JoinPopupRules.MayEndJoinHeader(snapshot.GetText(line.Start.Position, before)))
+        {
+            return true;
+        }
+
+        // A hint list may close on its own line. Avoid a full-script scan after unrelated parentheses.
+        if (before < 2 || snapshot[caret.Value.Position - 2] != ')')
+        {
+            return false;
+        }
+
+        var length = Math.Min(caret.Value.Position, CompletionContextAnalyzer.Window);
+        var window = snapshot.GetText(caret.Value.Position - length, length);
+        return JoinPopupRules.MayEndJoinHeader(window) &&
+               CompletionContextAnalyzer.Analyze(window, length)?.Kind == CompletionKind.JoinConditions;
     }
 
     private JoinContext? Analyze()
