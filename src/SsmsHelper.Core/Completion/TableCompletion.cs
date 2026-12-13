@@ -133,7 +133,22 @@ public static class TableCompletion
             }
         }
 
-        var select = IsSelectQuery(tokens, scope, introducer);
+        // A joined group shares its SELECT's qualifiers, but its ON can only reference local operands.
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queryStart = scope;
+        var queryEnd = statementEnd;
+        if (tokens[introducer].IsWord("JOIN") && TableSources.StartsJoinedGroup(tokens, scope))
+        {
+            var query = EnclosingSelect(completed, tokens, scope, complete, taken);
+            if (query is null)
+            {
+                return null;
+            }
+
+            (queryStart, queryEnd) = query.Value;
+        }
+
+        var select = IsSelectQuery(tokens, queryStart, introducer);
         var writeTarget = select ? null : WriteTarget(tokens, scope, introducer);
         if (!select && (writeTarget is null ||
             string.Equals(writeTarget, tokens[nameEnd].Value, StringComparison.OrdinalIgnoreCase) ||
@@ -181,7 +196,6 @@ public static class TableCompletion
             return plan;
         }
 
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (writeTarget is not null)
         {
             taken.Add(writeTarget);
@@ -198,13 +212,13 @@ public static class TableCompletion
         }
 
         var objectName = tokens[nameEnd].Value;
-        if (UsesQualifier(tokens, scope, nameStart, objectName) ||
-            UsesQualifier(tokens, nameEnd + 1, statementEnd, objectName))
+        if (UsesQualifier(tokens, queryStart, nameStart, objectName) ||
+            UsesQualifier(tokens, nameEnd + 1, queryEnd, objectName))
         {
             return plan;
         }
 
-        if (!TryReserveEnclosingQualifiers(completed, tokens, scope, taken, complete))
+        if (!TryReserveEnclosingQualifiers(completed, tokens, queryStart, taken, complete))
         {
             return plan;
         }
@@ -417,6 +431,43 @@ public static class TableCompletion
         }
 
         return false;
+    }
+
+    private static (int Start, int End)? EnclosingSelect(string text, IReadOnlyList<SqlToken> tokens, int scope, bool complete,
+        HashSet<string> taken)
+    {
+        do
+        {
+            var opening = scope - 1;
+            while (opening > 0 && tokens[opening - 1].IsPunctuation('('))
+            {
+                opening--;
+            }
+
+            scope = JoinContextAnalyzer.CurrentQueryScope(text, tokens, opening);
+            var end = CompletionContextAnalyzer.StatementEnd(text, tokens, scope + 1);
+            if (scope >= opening || opening >= end || (!complete && end == tokens.Count))
+            {
+                return null;
+            }
+
+            // Confirm the parentheses are a FROM source, not a comma in a SELECT list or expression.
+            var sources = TableSources.Collect(tokens, scope, end);
+            if (sources.RemoveAll(s => s.Start == opening && s.Reference.AliasText is null) != 1 ||
+                !CanTrackQualifiers(tokens, scope, end, sources))
+            {
+                return null;
+            }
+
+            taken.UnionWith(sources.Select(s => s.Reference.ExposedName));
+            if (IsSelectQuery(tokens, scope, opening - 1))
+            {
+                return (scope, end);
+            }
+        }
+        while (TableSources.StartsJoinedGroup(tokens, scope));
+
+        return null;
     }
 
     private static bool TryReserveEnclosingQualifiers(string text, IReadOnlyList<SqlToken> tokens, int scope, HashSet<string> taken,

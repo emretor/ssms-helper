@@ -250,6 +250,11 @@ public class TableAliasCompletionTests
             defaultHints: hints ? HelperSettings.Default.DefaultTableHints : null);
 
         Assert.Equal(expected, plan?.Replacement(table) ?? table);
+        var grouped = Plan("SELECT * FROM dbo.Other x JOIN (dbo.Customers c WITH (NOLOCK) INNER JOIN |dbo.Or|) ON x.Id = c.Id",
+            table, enabled: aliases, schemaForAutoJoin: join ? schema : null,
+            defaultHints: hints ? HelperSettings.Default.DefaultTableHints : null);
+        Assert.Equal(expected, grouped?.Replacement(table) ?? table);
+
         var text = prefix + expected + " ";
         var context = CompletionContextAnalyzer.Analyze(text, text.Length);
         Assert.Equal((aliases || hints) && !(aliases && join), JoinPopupRules.ListOpensOnTyping(context?.Join));
@@ -536,6 +541,104 @@ public class TableAliasCompletionTests
             .LoadAsync();
 
         Assert.Equal(new TableCompletionCommit("o"), Plan(query, "dbo.Orders", schemaForAutoJoin: schema));
+    }
+
+    [Theory]
+    [InlineData(")", null, "")]
+    [InlineData("", null, "")]
+    [InlineData(") ON previous.CustomerId = c.Id", "NOLOCK", " WITH (NOLOCK)")]
+    public async Task TablePickInsideJoinGroupInsertsTheLocalForeignKey(string suffix, string? hints, string expectedHints)
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+        const string prefix = "SELECT * FROM dbo.Orders previous LEFT JOIN (dbo.Customers c INNER JOIN ";
+        const string table = "dbo.Orders";
+        var sql = prefix + "dbo.ord" + suffix;
+        var caret = sql.Length - suffix.Length;
+        var context = CompletionContextAnalyzer.Analyze(sql, caret);
+        Assert.NotNull(context);
+        Assert.Equal(CompletionKind.Objects, context.Kind);
+        var end = CompletionContextAnalyzer.ReplaceEnd(sql, caret, wholeName: true);
+        var plan = TableCompletion.Plan(sql, context.ReplaceStart, end, table, autoAlias: true, schema, hints);
+
+        Assert.NotNull(plan);
+        Assert.Null(plan.Join);
+        Assert.Null(plan.CommaEdits);
+        Assert.Equal(prefix + "dbo.Orders o" + expectedHints + " ON o.CustomerId = c.Id" + suffix,
+            sql[..context.ReplaceStart] + plan.Replacement(table) + sql[end..]);
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM dbo.Other o LEFT JOIN (dbo.Customers c JOIN |)", "o2")]
+    [InlineData("SELECT * FROM (dbo.Customers c JOIN |) JOIN dbo.Other [O] ON 1 = 1", "o2")]
+    [InlineData("SELECT * FROM dbo.Other o JOIN (dbo.More o2 JOIN (dbo.Customers c JOIN |))", "o3")]
+    [InlineData("SELECT * FROM dbo.Other o\nGO\nSELECT * FROM (dbo.Customers c JOIN |)", "o")]
+    public void JoinGroupReservesVisibleAliasesButOffersOnlyLocalOperands(string marked, string alias)
+    {
+        var plan = Plan(marked, "dbo.Orders", defaultHints: "NOLOCK");
+
+        Assert.NotNull(plan?.Join);
+        Assert.Equal(alias, plan.Alias);
+        Assert.Equal("c", Assert.Single(plan.Join.Previous).AliasText);
+        Assert.Equal(marked.IndexOf('|') + plan.Replacement("dbo.Orders").Length, plan.Join.ReplaceStart);
+    }
+
+    [Fact]
+    public async Task JoinGroupKeepsAmbiguousForeignKeysForThePicker()
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .ForeignKey(11, "FK_Orders_Billing", 2, 1, ("BillingCustomerId", "Id"))
+            .LoadAsync();
+        var plan = Plan("SELECT * FROM dbo.Customers x JOIN (dbo.Customers c JOIN |)", "dbo.Orders", schemaForAutoJoin: schema);
+
+        Assert.NotNull(plan?.Join);
+        Assert.Null(plan.JoinCondition);
+        Assert.Equal("c", Assert.Single(plan.Join.Previous).AliasText);
+        Assert.Equal(2, JoinSuggester.Suggest(plan.Join, schema).Count);
+    }
+
+    [Fact]
+    public async Task JoinGroupCannotUseAnOuterForeignKeyOrRewriteAnOuterComma()
+    {
+        var schema = await CustomersAndOrders()
+            .Object(3, "dbo", "Regions").Column(3, 1, "Id")
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+        var plan = Plan("SELECT * FROM dbo.Customers c, (dbo.Regions r JOIN |)", "dbo.Orders", schemaForAutoJoin: schema);
+
+        Assert.NotNull(plan?.Join);
+        Assert.Null(plan.JoinCondition);
+        Assert.Null(plan.CommaEdits);
+        Assert.Equal("r", Assert.Single(plan.Join.Previous).AliasText);
+        Assert.Empty(JoinSuggester.Suggest(plan.Join, schema));
+    }
+
+    [Theory]
+    [InlineData("SELECT Orders.Id FROM (dbo.Customers c JOIN |)")]
+    [InlineData("SELECT * FROM dbo.Other x JOIN (dbo.Customers c JOIN |) ON Orders.Id = x.Id")]
+    [InlineData("SELECT * FROM (dbo.Customers c JOIN | AS old ON old.CustomerId = c.Id)")]
+    [InlineData("SELECT * FROM dbo.Other x WHERE x.Id IN (1, (dbo.Customers c JOIN |))")]
+    [InlineData("SELECT 1, (dbo.Customers c JOIN |)")]
+    [InlineData("UPDATE dbo.Orders SET Note = 'x' FROM (dbo.Customers c JOIN |)")]
+    public void JoinGroupPreservesExistingBindingsAndRejectsNonSources(string marked)
+    {
+        Assert.Null(Plan(marked, "dbo.Orders"));
+    }
+
+    [Theory]
+    [InlineData(" ON c.Id = CustomerId)")]
+    [InlineData(" WITH (UPDLOCK))")]
+    [InlineData(" JOIN dbo.Items i ON i.OrderId = Id ON c.Id = CustomerId)")]
+    public async Task JoinGroupPreservesExistingHintsAndConditions(string suffix)
+    {
+        var schema = await CustomersAndOrders()
+            .ForeignKey(10, "FK_Orders_Customers", 2, 1, ("CustomerId", "Id"))
+            .LoadAsync();
+        var plan = Plan("SELECT * FROM (dbo.Customers c JOIN |" + suffix, "dbo.Orders", schemaForAutoJoin: schema);
+
+        Assert.Equal(new TableCompletionCommit("o"), plan);
     }
 
     [Theory]

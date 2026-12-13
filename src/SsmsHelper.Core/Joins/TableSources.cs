@@ -215,7 +215,7 @@ internal static class TableSources
     private static bool StartsFromClause(IReadOnlyList<SqlToken> tokens, int i, int start) =>
         tokens[i].IsWord("FROM") && (i == start || !tokens[i - 1].IsWord("DISTINCT"));
 
-    private static bool StartsJoinedGroup(IReadOnlyList<SqlToken> tokens, int start)
+    public static bool StartsJoinedGroup(IReadOnlyList<SqlToken> tokens, int start)
     {
         if (start < 2 || !tokens[start - 1].IsPunctuation('(') || tokens[start].IsWord("SELECT"))
         {

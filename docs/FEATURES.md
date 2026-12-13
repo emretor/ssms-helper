@@ -1,6 +1,6 @@
 # SSMS Helper features
 
-What every feature does, how to trigger it, and what to expect. Version 0.13.37, SSMS 22 (SSMS 21: separate
+What every feature does, how to trigger it, and what to expect. Version 0.13.38, SSMS 22 (SSMS 21: separate
 package `SsmsHelper.Ssms21.vsix`, best effort).
 
 - [Completion list](#completion-list)
@@ -141,8 +141,10 @@ INNER JOIN dbo.Customers c ON c.Id = ca.CustomerId
   Subqueries avoid aliases visible from enclosing queries. Undo removes the table pick and its generated alias together.
 - Selecting an object can also add its alias when the typed name ends in an unfinished bracketed identifier that
   the pick replaces in full. Picks inside `MERGE` use ordinary completion to preserve correlated names.
+- When you pick a JOIN target inside a parenthesized group in a SELECT, the alias avoids names in the enclosing
+  query. Only tables in the group can supply the inner `ON` condition. Any outer `ON` stays in place.
 - Completion keeps its usual behavior for write targets, table-valued functions, and sources whose alias
-  placement or scope is unclear, such as a temporal table source, an `OPENQUERY` rowset or a parenthesized JOIN group.
+  placement or scope is unclear, such as a temporal table source or an `OPENQUERY` rowset.
   Alias analysis is limited to 65,536 characters of the containing statement. An existing `ON` clause, table hints,
   or a right-nested JOIN following the picked name keeps its existing JOIN condition.
 
