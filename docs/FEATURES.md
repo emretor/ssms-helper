@@ -1,6 +1,6 @@
 # SSMS Helper features
 
-What every feature does, how to trigger it, and what to expect. Version 0.13.27, SSMS 22 (SSMS 21: separate
+What every feature does, how to trigger it, and what to expect. Version 0.13.30, SSMS 22 (SSMS 21: separate
 package `SsmsHelper.Ssms21.vsix`, best effort).
 
 - [Completion list](#completion-list)
@@ -427,8 +427,14 @@ Nothing is executed; edit and run the script yourself. Details:
 - Synonyms, sequences, table types, temp tables and names with a linked server are not scripted.
 - Also on the menu as **Tools > SSMS Helper > Script Object** (keyboard name `Tools.SSMSHelperScriptObject`); rebind
   it under Tools > Options > Environment > Keyboard. Turn it off under [Options](#options).
-- Cost: one small query per F12, plus SMO for tables (about half a second the first time, then faster). Nothing
-  runs while you type.
+- Cost: one small query per F12, plus SMO for tables (about 2 s the first time in an SSMS session, then about
+  0.2 s). Most of the rest is SSMS opening and connecting the new window (about 0.8 s, like File > New Query). For a
+  table the window opens while SMO is still writing the script. Nothing runs while you type.
+- For a table the new window can be used before the script arrives. If you type in it, the script still goes in,
+  above your text, and the caret stays where it is. If SMO fails, the window is closed only while it is still empty.
+  If you close it first, the status bar says so. F12 never closes or writes into the window it was pressed in.
+- The status bar message ends with the time of each step (connect, lookup, window, SMO for tables, insert); the
+  activity log has the same line.
 
 ## Copy as INSERT
 
@@ -613,11 +619,14 @@ All messages start with `SSMS Helper:`.
 | `<n> parameter(s) of <procedure>.` | EXEC helper done |
 | `<name> is not a stored procedure in <db>.` | EXEC helper: unknown procedure |
 | `scripting <name>...` | F12 is looking up the object |
-| `ALTER script for <name>.` / `CREATE script for <name>.` | F12 opened the script |
+| `ALTER script for <name>. (0.9 s: connect ..., lookup ..., window ..., insert ...)` / `CREATE script for <name>. (...)` | F12 opened the script; the times show where it was slow (SMO overlaps the window) |
 | `<name> is not a table, view, procedure, function or trigger in this database.` | F12: nothing with that name |
 | `<name> is encrypted or you lack VIEW DEFINITION; ...` | F12: no source available |
 | `<name> is in another database; switch the window to <db> first.` | F12 on `OtherDb.dbo.x` |
 | `<name> was not found by SMO; ...` | F12 on a table that was just dropped or renamed |
+| `CREATE script for <name>. It is above the text you typed in the new window.` | F12: you typed in the new window before the script arrived |
+| `the new query window was closed before the script was ready.` | F12: you closed the new window while SMO was still scripting the table |
+| `SSMS did not open a new query window for the script; try F12 again.` | F12: SSMS did not open or activate a new window |
 | `wrapped in a transaction that rolls back; ...` | Surround with Transaction done |
 | `copied <n> row(s) as INSERT into <table>.` | Copy as INSERT done; also lists left-out columns |
 | `... Table unknown: replace [TargetTable] after pasting.` | Copy as INSERT could not tell the source table |
