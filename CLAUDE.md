@@ -241,8 +241,10 @@ The editor must stay as fast as SSMS without the extension. Every change to edit
   and inserts through `DTE.ActiveDocument` TextDocument.
 - SSM-70: F12 times each step (status bar and activity log). Measured in SSMS: the window (CreateNewBlankScript,
   SSMS connects it) about 0.8 s; SMO table scripting about 1.9 s on the first use per session (loading and JIT),
-  then about 0.2 s (36 queries, one reads all of sys.tables). For tables the window opens while SMO runs; if SMO
-  then fails, the empty window is closed.
+  then about 0.2 s (36 queries, one reads all of sys.tables). For tables the window opens while SMO runs, and the
+  user can type in it or close it meanwhile: `OpenWindow` returns the window only if `ActiveDocument` changed (never
+  the one F12 was pressed in), `TryGetText` checks it is still in `DTE.Documents`, and `CloseIfEmpty` (SMO failed)
+  closes it only while empty and never throws, so SMO's own error is reported.
 - F12 is a vsct KeyBinding (global scope) on `Tools.SSMSHelperScriptObject`; the command filter also maps VSStd97
   GotoDefn (Edit.GoToDefinition) to the same action in case SSMS's scheme binds F12 to that.
 

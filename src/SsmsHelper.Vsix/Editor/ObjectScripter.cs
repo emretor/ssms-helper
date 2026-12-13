@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using EnvDTE;
 using Microsoft.Data.SqlClient;
@@ -86,7 +87,7 @@ WHERE o.object_id = OBJECT_ID(@name);";
         try
         {
             var plan = await Task.Run(() => PlanAsync(reference, connection, newLine, timings));
-            message = plan.Script is null ? plan.Message : await OpenAsync(plan, uiConnection, connection.Key.Database, timings);
+            message = plan.Script is null ? plan.Message : await OpenAsync(plan, uiConnection, connection.Key.Database, newLine, timings);
         }
         catch (Exception ex)
         {
@@ -161,8 +162,9 @@ WHERE o.object_id = OBJECT_ID(@name);";
     }
 
     // The new window opens (SSMS connects it, the slowest step) while SMO is still scripting a table, so F12 takes the
-    // longer of the two instead of both. If SMO then fails, the empty window is closed again.
-    private static async Task<string> OpenAsync(Plan plan, UIConnectionInfo uiConnection, string database, Timings timings)
+    // longer of the two instead of both. The window can be used meanwhile: the user may type in it or close it, so
+    // it is closed again (SMO failed) or filled only after checking it is still open, and closed only while empty.
+    private static async Task<string> OpenAsync(Plan plan, UIConnectionInfo uiConnection, string database, string newLine, Timings timings)
     {
         var scripting = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
         {
@@ -182,27 +184,92 @@ WHERE o.object_id = OBJECT_ID(@name);";
         }
         catch
         {
+            // CloseIfEmpty never throws, so SMO's error is the one reported.
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            document?.Close(vsSaveChanges.vsSaveChangesNo);
+            CloseIfEmpty(document);
             throw;
         }
 
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         if (script is null)
         {
-            document?.Close(vsSaveChanges.vsSaveChangesNo);
+            CloseIfEmpty(document);
             return plan.NotFoundBySmo!;
         }
 
-        watch.Restart();
-        if (document?.Object("TextDocument") is TextDocument text)
+        if (document is null)
         {
-            text.StartPoint.CreateEditPoint().Insert(script);
+            return "SSMS did not open a new query window for the script; try F12 again.";
+        }
+
+        var text = TryGetText(document);
+        if (text is null)
+        {
+            return "the new query window was closed before the script was ready.";
+        }
+
+        watch.Restart();
+        var empty = IsEmpty(text);
+        text.StartPoint.CreateEditPoint().Insert(empty ? script : script + newLine);
+        if (empty)
+        {
             text.Selection.MoveToPoint(text.StartPoint);
         }
 
         timings.Add("insert", watch);
-        return plan.Message;
+        return empty ? plan.Message : $"{plan.Message} It is above the text you typed in the new window.";
+    }
+
+    // The text of the window F12 opened, or null once the user has closed it (a closed Document throws or is no
+    // longer listed).
+    private static TextDocument? TryGetText(Document? document)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (document is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            foreach (Document open in document.DTE.Documents)
+            {
+                if (open == document)
+                {
+                    return document.Object("TextDocument") as TextDocument;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
+        {
+            // Closed meanwhile.
+        }
+
+        return null;
+    }
+
+    private static bool IsEmpty(TextDocument text)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return string.IsNullOrWhiteSpace(text.StartPoint.CreateEditPoint().GetText(text.EndPoint));
+    }
+
+    // Closes the window F12 opened, only while it is still open and empty: text the user typed there is never thrown
+    // away. Never throws.
+    private static void CloseIfEmpty(Document? document)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        try
+        {
+            if (TryGetText(document) is { } text && IsEmpty(text))
+            {
+                document!.Close(vsSaveChanges.vsSaveChangesNo);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Closing the F12 window failed.", ex);
+        }
     }
 
     private static async Task<Found?> LookupAsync(DbConnection db, ObjectReference reference)
@@ -256,6 +323,8 @@ WHERE o.object_id = OBJECT_ID(@name);";
     }
 
     // Kept as a Document so the script goes into this window even if the user switches windows while SMO finishes.
+    // Null unless the active document changed: the window F12 was pressed in must never be taken for the new one,
+    // because a failed SMO closes the returned window.
     private static Document? OpenWindow(UIConnectionInfo uiConnection, string database)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
@@ -264,8 +333,11 @@ WHERE o.object_id = OBJECT_ID(@name);";
             uiConnection.AdvancedOptions["DATABASE"] = database;
         }
 
+        var dte = ServiceProvider.GlobalProvider.GetService(typeof(DTE)) as DTE;
+        var before = dte?.ActiveDocument;
         ServiceCache.ScriptFactory.CreateNewBlankScript(ScriptType.Sql, uiConnection, null);
-        return ServiceProvider.GlobalProvider.GetService(typeof(DTE)) is DTE dte ? dte.ActiveDocument : null;
+        var after = dte?.ActiveDocument;
+        return after is null || after == before ? null : after;
     }
 
     // "1.0 s: connect 20 ms, lookup 5 ms, window 800 ms, SMO 180 ms, insert 10 ms". SMO runs while the window opens.
