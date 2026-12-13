@@ -28,27 +28,42 @@ public static class JoinContextAnalyzer
 
         var source = references[references.Count - 1];
         var target = source.Reference;
-        if (!target.IsJoined || target.IsDerived || TableSources.IsCrossJoin(tokens, source.Start))
+        if (!target.IsJoined || target.IsDerived || TableSources.IsCrossJoin(tokens, source.Start) || tokens[source.End].IsWord("AS"))
         {
             return null;
         }
 
-        var previous = TableSources.PreviousJoinOperands(references, references.Count - 1).Select(r => r.Reference).ToList();
+        var previous = new List<TableReference>();
+        foreach (var operand in TableSources.PreviousJoinOperands(references, references.Count - 1))
+        {
+            // A completed joined table exposes its names to the next JOIN. A subquery keeps its own scope.
+            if (operand.Reference is { IsDerived: true, Name.Length: 0, AliasText: null } &&
+                operand.Start + 1 < operand.End && !tokens[operand.Start + 1].IsWord("SELECT"))
+            {
+                var group = TableSources.Collect(tokens, operand.Start + 1, operand.End);
+                previous.AddRange(group.Select(s => s.Reference));
+            }
+            else
+            {
+                previous.Add(operand.Reference);
+            }
+        }
+
         var after = source.End + 1;
 
         // "JOIN dbo.Orders o|": nothing typed after the table source yet.
         if (after == tokens.Count)
         {
-            const int lookAhead = 2000;
-            var end = caret + System.Math.Min(lookAhead, text.Length - caret);
-            var following = SqlTokenizer.NextToken(text, caret, end);
-            if (TableSources.StartsJoinContinuation(following) || (end < text.Length && (following is null || following.End == end)))
+            if (HasFollowingJoinSyntax(text, caret))
             {
                 return null;
             }
 
             var needsSpace = caret > 0 && !char.IsWhiteSpace(text[caret - 1]);
-            return new JoinContext(JoinContextKind.AfterJoinTarget, target, previous, caret, string.Empty, (needsSpace ? " " : string.Empty) + "ON ");
+            return new JoinContext(JoinContextKind.AfterJoinTarget, target, previous, caret, string.Empty, needsSpace ? " ON " : "ON ")
+            {
+                HasTableHints = source.HasHints,
+            };
         }
 
         if (!tokens[after].IsWord("ON"))
@@ -73,6 +88,37 @@ public static class JoinContextAnalyzer
         }
 
         return null;
+    }
+
+    private static bool HasFollowingJoinSyntax(string text, int caret)
+    {
+        const int lookAhead = 2000;
+        var end = caret + System.Math.Min(lookAhead, text.Length - caret);
+        var next = SqlTokenizer.NextToken(text, caret, end);
+        if (next is null)
+        {
+            return false;
+        }
+
+        // Never insert ON before a table's hints, function arguments or temporal clause.
+        if (next.IsPunctuation('(') || (next.IsWord("FOR") && SqlTokenizer.NextToken(text, next.End, end)?.IsWord("SYSTEM_TIME") == true))
+        {
+            return true;
+        }
+
+        if (!TableSources.StartsJoinContinuation(next))
+        {
+            return false;
+        }
+
+        if (next.IsWord("WITH") || next.IsWord("ON"))
+        {
+            return next.End == text.Length || !SqlTokenizer.IsWordPart(text[next.End]);
+        }
+
+        // Only tokenize the rest of the window for a possible nested join.
+        var tokens = SqlTokenizer.Tokenize(text, next.Start, end);
+        return TableSources.HasFollowingOn(text, tokens, 0, tokens.Count);
     }
 
     /// <summary>Index of the first token of the query level the caret is in.</summary>

@@ -60,6 +60,17 @@ public class JoinSuggesterTests
     }
 
     [Fact]
+    public async Task ManualJoinDirectlyAfterHintsInsertsOneOn()
+    {
+        const string text = "FROM dbo.Customers c JOIN dbo.Orders o WITH (INDEX(ix, iy))";
+        var context = JoinContextAnalyzer.Analyze(text, text.Length);
+        Assert.NotNull(context);
+        var suggestion = Assert.Single(JoinSuggester.Suggest(context, await SampleSchema.Shop().LoadAsync()));
+        Assert.Equal(text.Length, context.ReplaceStart);
+        Assert.Equal(" ON o.CustomerId = c.CustomerId", context.Prefix + suggestion.Condition);
+    }
+
+    [Fact]
     public async Task ChildJoinedToParent()
     {
         var suggestions = await Suggest("FROM dbo.Customers c JOIN dbo.Orders o ON |");

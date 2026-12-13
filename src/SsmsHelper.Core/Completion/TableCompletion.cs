@@ -218,10 +218,8 @@ public static class TableCompletion
 
         plan = (plan ?? new TableCompletionCommit()) with { Alias = candidate };
 
-        // A later operand in this group can belong to a right-nested JOIN, with its ON clauses farther right.
-        var continuesJoin = sourceIndex + 1 < sources.Count && sources[sourceIndex + 1].Group == source.Group;
         var suggestJoin = source.Reference.IsJoined && !TableSources.IsCrossJoin(tokens, nameStart) &&
-                          !continuesJoin && !source.HasHints && !TableSources.StartsJoinContinuation(next);
+                          !source.HasHints && !TableSources.HasFollowingOn(completed, tokens, nameEnd + 1, statementEnd);
         if (!suggestJoin || !IsCatalogSource(source) || hasUse)
         {
             return plan;

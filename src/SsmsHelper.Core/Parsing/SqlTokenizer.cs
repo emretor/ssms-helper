@@ -57,7 +57,7 @@ public static class SqlTokenizer
         return tokens.Count == 0 ? null : tokens[0];
     }
 
-    private static IReadOnlyList<SqlToken> Tokenize(string text, int offset, int end, int limit)
+    internal static IReadOnlyList<SqlToken> Tokenize(string text, int offset, int end, int limit = int.MaxValue)
     {
         if (end > text.Length)
         {
@@ -153,7 +153,7 @@ public static class SqlTokenizer
         return tokens;
     }
 
-    private static bool IsWordPart(char c) => char.IsLetterOrDigit(c) || c is '_' or '@' or '#' or '$';
+    internal static bool IsWordPart(char c) => char.IsLetterOrDigit(c) || c is '_' or '@' or '#' or '$';
 
     private static SqlToken Token(SqlTokenKind kind, string text, int start, int end)
     {

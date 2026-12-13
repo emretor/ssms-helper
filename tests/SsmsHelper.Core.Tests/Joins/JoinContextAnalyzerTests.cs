@@ -76,6 +76,108 @@ public class JoinContextAnalyzerTests
         Assert.Null(Analyze("SELECT * FROM A a JOIN B b |\n" + suffix));
     }
 
+    [Theory]
+    [InlineData("SELECT * FROM ((B b JOIN C c |))")]
+    [InlineData("SELECT * FROM A a JOIN (X x JOIN (B b JOIN C c |) ON x.Id = b.Id) ON x.Id = a.Id")]
+    [InlineData("SELECT * FROM A a WHERE EXISTS (SELECT 1 FROM B b JOIN C c |)")]
+    [InlineData("SELECT * FROM A a\nGO\nSELECT * FROM X x, (B b JOIN C c |")]
+    public void OnlyTheLocalLeftOperandIsInScope(string marked)
+    {
+        var context = Analyze(marked);
+
+        Assert.NotNull(context);
+        Assert.Equal("C c", Describe(context.Target));
+        Assert.Equal("B b", Describe(Assert.Single(context.Previous)));
+    }
+
+    [Theory]
+    [InlineData("FROM X x JOIN ((A a JOIN B b ON b.Id = a.Id) JOIN C c |) ON x.Id = c.Id")]
+    [InlineData("FROM (A a JOIN B b ON b.Id = a.Id) JOIN C c |")]
+    public void CompletedJoinGroupSuppliesItsVisibleOperands(string marked)
+    {
+        var context = Analyze(marked);
+        Assert.NotNull(context);
+        Assert.Equal(new[] { "A a", "B b" }, context.Previous.Select(Describe));
+    }
+
+    [Theory]
+    [InlineData("AS OF @date")]
+    [InlineData("FROM @first TO @last")]
+    [InlineData("BETWEEN '2025-01-01' AND '2026-01-01'")]
+    [InlineData("CONTAINED IN (@first, @last)")]
+    [InlineData("ALL")]
+    public void TemporalClausePrecedesTheAlias(string period)
+    {
+        var context = Analyze($"SELECT * FROM T FOR SYSTEM_TIME {period} AS [old] WITH (NOLOCK)\nJOIN U u ON |");
+
+        Assert.NotNull(context);
+        Assert.Equal(JoinContextKind.AfterOn, context.Kind);
+        Assert.Equal("T [old]", Describe(Assert.Single(context.Previous)));
+    }
+
+    [Theory]
+    [InlineData("INNER HASH JOIN C c ON c.Id = a.Id")]
+    [InlineData("RIGHT OUTER LOOP JOIN C c ON c.Id = a.Id")]
+    [InlineData("FULL OUTER JOIN C c WITH (INDEX(ix, iy)) ON c.Id = a.Id")]
+    [InlineData("CROSS JOIN C c")]
+    [InlineData("LEFT /* ON */ JOIN C c ON EXISTS (SELECT 1 FROM D JOIN E ON D.Id = E.Id)")]
+    [InlineData("JOIN C c ON c.Id = a.Id -- ON b.Id = a.Id\nGO\nSET NOCOUNT ON")]
+    [InlineData("JOIN C c ON c.Id = a.Id; SET NOCOUNT ON")]
+    [InlineData("JOIN C c ON c.Id = a.Id\nMERGE INTO D USING E ON D.Id = E.Id")]
+    [InlineData("JOIN C c ON c.Id = a.Id\nCREATE INDEX ix ON D (Id)")]
+    [InlineData("LEFT JOIN C FOR SYSTEM_TIME AS OF")]
+    [InlineData("JOIN C c ON c.Id = a.Id, D d JOIN E e ON e.Id = d.Id")]
+    [InlineData("JOIN C c ON c.Name = 'ON' LEFT JOIN D d ON d.Id = c.Id")]
+    public void LaterJoinsDoNotSupplyTheCurrentOn(string suffix)
+    {
+        var context = Analyze("SELECT * FROM A a LEFT JOIN B b |\n" + suffix);
+
+        Assert.NotNull(context);
+        Assert.Equal("B b", Describe(context.Target));
+        Assert.Equal("A a", Describe(Assert.Single(context.Previous)));
+    }
+
+    [Theory]
+    [InlineData("INNER REMOTE JOIN C c JOIN D d ON d.Id = c.Id ON c.Id = b.Id ON a.Id = b.Id")]
+    [InlineData("CROSS JOIN C c ON c.Id = a.Id")]
+    [InlineData("JOIN (C c JOIN D d ON d.Id = c.Id) ON c.Id = b.Id ON b.Id = a.Id")]
+    [InlineData("JOIN C FOR SYSTEM_TIME AS OF @d c ON c.Id = b.Id ON b.Id = a.Id")]
+    [InlineData("/* before */ ON b.Id = a.Id")]
+    [InlineData("WITH (NOLOCK) ON b.Id = a.Id")]
+    [InlineData("(NOLOCK) ON b.Id = a.Id")]
+    [InlineData("INNER JOIN C c ON c.Output = b.Id ON a.Id = b.Id")]
+    [InlineData("INNER JOIN C c ON Output = b.Id ON a.Id = b.Id")]
+    public void PreservesFollowingHintsAndNestedConditions(string suffix)
+    {
+        Assert.Null(Analyze("SELECT * FROM A a JOIN B b |" + suffix));
+    }
+
+    [Theory]
+    [InlineData(1998, "ON b.Id = a.Id", false)]
+    [InlineData(1998, "ONLY", true)]
+    [InlineData(1999, "ON b.Id = a.Id", true)]
+    [InlineData(2000, "ON b.Id = a.Id", true)]
+    public void OnlyACompleteOnWithinTheWindowSuppressesSuggestions(int spaces, string suffix, bool offer)
+    {
+        var context = Analyze("FROM A a JOIN B b |" + new string(' ', spaces) + suffix);
+        Assert.Equal(offer, context is not null);
+    }
+
+    [Theory]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK) | ON b.Id = a.Id")]
+    [InlineData("FROM A a JOIN B b WITH (INDEX(ix) |")]
+    [InlineData("FROM A a JOIN B b WITH () |")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK,) |")]
+    [InlineData("FROM A a JOIN B AS |")]
+    [InlineData("FROM A a JOIN B | FOR SYSTEM_TIME ALL b ON a.Id = b.Id")]
+    [InlineData("FROM A a JOIN B b (unrelated) |")]
+    [InlineData("FROM A a WHERE EXISTS (SELECT 1 JOIN B b |")]
+    [InlineData("FROM A a FOR XML AUTO JOIN B b |")]
+    public void NoJoinForIncompleteHintsOrUnrelatedClauses(string marked)
+    {
+        Assert.Null(Analyze(marked));
+    }
+
     [Fact]
     public void AfterOn_WithSpace()
     {

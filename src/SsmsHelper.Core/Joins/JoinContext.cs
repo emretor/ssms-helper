@@ -56,6 +56,8 @@ public sealed record JoinContext(
     string FilterText,
     string Prefix)
 {
+    internal bool HasTableHints { get; init; }
+
     internal CommaJoinOperands? CommaOperands { get; init; }
 
     // Keep every operand in Previous for binding checks. Alias completion looks up metadata only for these sources.

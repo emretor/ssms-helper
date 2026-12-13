@@ -34,6 +34,67 @@ internal static class TableSources
     public static bool StartsJoinContinuation(SqlToken? token) =>
         token is { Kind: SqlTokenKind.Word } && JoinContinuationWords.Contains(token.Text);
 
+    // In "A JOIN B | JOIN C ON ... ON ..." the first ON belongs to C. Only the second closes B.
+    public static bool HasFollowingOn(string text, IReadOnlyList<SqlToken> tokens, int start, int end)
+    {
+        if (start >= end || !StartsJoinContinuation(tokens[start]))
+        {
+            return false;
+        }
+
+        var pendingJoins = 0;
+        for (var i = start; i < end; i++)
+        {
+            var token = tokens[i];
+            if (token.IsPunctuation('('))
+            {
+                i = SkipGroup(tokens, i, end) - 1;
+            }
+            else if (token.IsWord("JOIN") && !IsCrossJoin(tokens, i + 1))
+            {
+                pendingJoins++;
+            }
+            else if (token.IsWord("ON"))
+            {
+                if (pendingJoins == 0)
+                {
+                    // The look-ahead may have cut a longer word just after "ON".
+                    return token.End == text.Length || !SqlTokenizer.IsWordPart(text[token.End]);
+                }
+
+                pendingJoins--;
+            }
+            else if (token.IsWord("FOR") && i + 1 < end && tokens[i + 1].IsWord("SYSTEM_TIME"))
+            {
+                var after = AfterSystemTime(tokens, i, end);
+                if (after == i)
+                {
+                    break;
+                }
+
+                i = after - 1;
+            }
+            else if (token.IsPunctuation(')') || token.IsPunctuation(',') || token.IsPunctuation(';') ||
+                     IsBatchSeparator(text, token) || EndsJoinTree(tokens, i, end))
+            {
+                break;
+            }
+        }
+
+        return false;
+    }
+
+    // OUTPUT and WINDOW can be column names in a predicate. MERGE JOIN is a hint, not a new statement.
+    private static bool EndsJoinTree(IReadOnlyList<SqlToken> tokens, int i, int end)
+    {
+        var token = tokens[i];
+        return token.Kind == SqlTokenKind.Word &&
+               ((ClauseEndWords.Contains(token.Text) && SqlIdentifier.ReservedWords.Contains(token.Text)) ||
+                token.IsWord("SELECT") || token.IsWord("INSERT") || token.IsWord("UPDATE") || token.IsWord("DELETE") ||
+                token.IsWord("CREATE") || token.IsWord("ALTER") || token.IsWord("DROP") ||
+                (token.IsWord("MERGE") && (i + 1 == end || !tokens[i + 1].IsWord("JOIN"))));
+    }
+
     public static bool CanFollowTableSource(SqlToken? token) =>
         token is null || token.IsPunctuation(',') || token is { Kind: SqlTokenKind.Word } &&
         (ClauseEndWords.Contains(token.Text) || JoinContinuationWords.Contains(token.Text) || token.IsWord("APPLY")) &&
@@ -47,6 +108,13 @@ internal static class TableSources
         var group = 0;
         var pendingJoins = 0;
         var i = start;
+        // Inside "JOIN (b JOIN c ...)" the scope starts at b. Its left operand is local to this group.
+        if (start < end && StartsJoinedGroup(tokens, start))
+        {
+            inFrom = true;
+            i = ParseTableSource(tokens, start, end, joined: false, ++group, hasPendingJoin: false, result);
+        }
+
         while (i < end)
         {
             var token = tokens[i];
@@ -94,7 +162,8 @@ internal static class TableSources
                 pendingJoins--;
             }
 
-            if (token.Kind == SqlTokenKind.Word && ClauseEndWords.Contains(token.Text))
+            if (token.Kind == SqlTokenKind.Word && ClauseEndWords.Contains(token.Text) &&
+                (i == start || !tokens[i - 1].IsPunctuation('.')))
             {
                 inFrom = false;
             }
@@ -145,6 +214,22 @@ internal static class TableSources
 
     private static bool StartsFromClause(IReadOnlyList<SqlToken> tokens, int i, int start) =>
         tokens[i].IsWord("FROM") && (i == start || !tokens[i - 1].IsWord("DISTINCT"));
+
+    private static bool StartsJoinedGroup(IReadOnlyList<SqlToken> tokens, int start)
+    {
+        if (start < 2 || !tokens[start - 1].IsPunctuation('(') || tokens[start].IsWord("SELECT"))
+        {
+            return false;
+        }
+
+        var i = start - 2;
+        while (i >= 0 && tokens[i].IsPunctuation('('))
+        {
+            i--;
+        }
+
+        return i >= 0 && (tokens[i].IsWord("FROM") || tokens[i].IsWord("JOIN") || tokens[i].IsPunctuation(','));
+    }
 
     // A comma starts a new table source in FROM. The ON clause can only use its own joined table tree.
     public static IEnumerable<TableSource> PreviousJoinOperands(List<TableSource> sources, int targetIndex)
@@ -285,6 +370,10 @@ internal static class TableSources
                 derived = true;
                 i = SkipGroup(tokens, i, end);
             }
+            else if (i + 1 < end && tokens[i].IsWord("FOR") && tokens[i + 1].IsWord("SYSTEM_TIME"))
+            {
+                i = AfterSystemTime(tokens, i, end);
+            }
         }
 
         var last = i - 1;
@@ -303,17 +392,18 @@ internal static class TableSources
         }
 
         var hasHints = i < end && tokens[i].IsWord("WITH");
-        if (hasHints && i + 1 < end && tokens[i + 1].IsPunctuation('('))
-        {
-            i = SkipGroup(tokens, i + 1, end);
-            last = i - 1;
-        }
-        else if (alias is not null && i + 1 < end && tokens[i].IsPunctuation('(') &&
-                 tokens[i + 1].Kind == SqlTokenKind.Word && TableHints.IsLegacyHint(tokens[i + 1].Value))
+        var open = hasHints ? i + 1 : i;
+        if (open < end && tokens[open].IsPunctuation('(') &&
+            (hasHints || (alias is not null && open + 1 < end && tokens[open + 1].Kind == SqlTokenKind.Word &&
+                          TableHints.IsLegacyHint(tokens[open + 1].Value))))
         {
             hasHints = true;
-            i = SkipGroup(tokens, i, end);
-            last = i - 1;
+            i = SkipGroup(tokens, open, end);
+            // Preserve incomplete hints on a table pick, but don't treat them as a completed JOIN target.
+            if (i > open + 2 && tokens[i - 1].IsPunctuation(')') && !tokens[i - 2].IsPunctuation(','))
+            {
+                last = i - 1;
+            }
         }
 
         var nameToken = parts.Count > 0 ? parts[parts.Count - 1] : null;
@@ -332,5 +422,36 @@ internal static class TableSources
             derived), start, last, group, parts.Count, hasPendingJoin, hasHints));
 
         return i;
+    }
+
+    // FOR SYSTEM_TIME belongs to the table name, before its optional AS alias. Other FOR clauses end FROM.
+    private static int AfterSystemTime(IReadOnlyList<SqlToken> tokens, int start, int end)
+    {
+        var i = start + 2;
+        if (i < end && tokens[i].IsWord("ALL"))
+        {
+            return i + 1;
+        }
+
+        if (i + 2 < end && tokens[i].IsWord("AS") && tokens[i + 1].IsWord("OF") && IsTime(tokens[i + 2]))
+        {
+            return i + 3;
+        }
+
+        if (i + 3 < end && IsTime(tokens[i + 1]) && IsTime(tokens[i + 3]) &&
+            ((tokens[i].IsWord("FROM") && tokens[i + 2].IsWord("TO")) ||
+             (tokens[i].IsWord("BETWEEN") && tokens[i + 2].IsWord("AND"))))
+        {
+            return i + 4;
+        }
+
+        if (i + 2 < end && tokens[i].IsWord("CONTAINED") && tokens[i + 1].IsWord("IN") && tokens[i + 2].IsPunctuation('('))
+        {
+            return SkipGroup(tokens, i + 2, end);
+        }
+
+        return start;
+
+        static bool IsTime(SqlToken token) => token.Kind is SqlTokenKind.Variable or SqlTokenKind.String;
     }
 }
