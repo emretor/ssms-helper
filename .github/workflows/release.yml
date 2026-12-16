@@ -7,7 +7,7 @@ name: Release
 
 on:
   push:
-    branches: [main, chore/release-button] # TEMPORARY second branch, removed before merge
+    branches: [main]
   workflow_dispatch:
     inputs:
       dry_run:
