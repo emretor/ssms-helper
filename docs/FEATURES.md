@@ -1,6 +1,6 @@
 # SSMS Helper features
 
-What every feature does, how to trigger it, and what to expect. Version 0.13.38, SSMS 22 (SSMS 21: separate
+What every feature does, how to trigger it, and what to expect. Version 0.13.39, SSMS 22 (SSMS 21: separate
 package `SsmsHelper.Ssms21.vsix`, best effort).
 
 - [Completion list](#completion-list)
@@ -102,6 +102,9 @@ Enter at the end of a line is still a new line):
   `UPDATE ... SET` and after `o.` names go in without a prefix.
 - **A space ends a name and opens the next list**: `SELECT * from` + space closes the keyword list and opens the
   table list.
+- **In very long queries** the list knows only the tables written within 2,000 characters of the caret, so typing stays
+  fast. When `FROM` is further up, the joined tables closer to the caret are still offered; the ones further away
+  are not.
 - **Snippets open it too**: `ssf`, `st100`, `stl`, `scf`, `ii`, `upd`, `df`, `ij`, `lj` + Tab leave the caret where a table goes,
   and the list opens there.
 - **Picking a table after `INSERT INTO`** or **a procedure after `EXEC`** with Enter or Tab then runs the INSERT /
