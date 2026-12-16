@@ -473,4 +473,51 @@ public class CompletionContextAnalyzerTests
     {
         Assert.Equal(1014, CompletionContextAnalyzer.Analyze("SELECT * FROM ", 14, 1000)!.ReplaceStart);
     }
+
+    // As the editor does it: only Window characters each side of the caret are analyzed.
+    private static CompletionContext? AnalyzeWindow(string textWithCaret)
+    {
+        var caret = textWithCaret.IndexOf('|');
+        var text = textWithCaret.Remove(caret, 1);
+        var start = Math.Max(0, caret - CompletionContextAnalyzer.Window);
+        var end = Math.Min(text.Length, caret + CompletionContextAnalyzer.Window + 1);
+        return CompletionContextAnalyzer.Analyze(text.Substring(start, end - start), caret - start, start);
+    }
+
+    private static string ManyJoins() => "SELECT * FROM dbo.Orders o\n" +
+        string.Concat(Enumerable.Range(0, 60).Select(i => $"JOIN dbo.Products p{i} ON p{i}.ProductId = o.ProductId{i}\n"));
+
+    [Theory]
+    [InlineData("JOIN dbo.Customers c |", CompletionKind.JoinConditions)]
+    [InlineData("JOIN dbo.Customers c ON |", CompletionKind.JoinConditions)]
+    [InlineData("JOIN dbo.Customers c ON c.Id = |", CompletionKind.Columns)]
+    [InlineData("WHERE |", CompletionKind.Columns)]
+    [InlineData("GROUP BY |", CompletionKind.Columns)]
+    [InlineData("ORDER BY |", CompletionKind.Columns)]
+    public void JoinsStillCountWhenFromIsBeforeTheWindow(string end, CompletionKind kind)
+    {
+        var context = AnalyzeWindow(ManyJoins() + end);
+
+        Assert.NotNull(context);
+        Assert.Equal(kind, context.Kind);
+        Assert.Contains("dbo.Products p59", Tables(context));
+    }
+
+    [Fact]
+    public void AliasDotWhenFromIsBeforeTheWindow()
+    {
+        Assert.Equal("dbo.Products p59", Tables(AnalyzeWindow(ManyJoins() + "WHERE p59.|")!));
+    }
+
+    [Fact]
+    public void WindowStartingInsideADerivedTableKeepsOnlyTheOuterJoins()
+    {
+        var inner = string.Concat(Enumerable.Range(0, 80).Select(i => $"AND i.SomeLongColumn{i} = {i}\n"));
+        var context = AnalyzeWindow(
+            "SELECT * FROM dbo.Orders o JOIN (SELECT i.Id FROM dbo.Items i WHERE 1 = 1\n" + inner +
+            "UNION SELECT y.Id FROM dbo.Inner1 y WHERE y.Id = 1) x ON x.Id = o.Id JOIN dbo.Customers c ON c.Id = o.Id WHERE |");
+
+        Assert.NotNull(context);
+        Assert.Equal("dbo.Customers c", Tables(context));
+    }
 }

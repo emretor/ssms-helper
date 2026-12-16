@@ -107,6 +107,9 @@ internal static class TableSources
         var inFrom = false;
         var group = 0;
         var pendingJoins = 0;
+        // The completion list reads only a window around the caret. In a long query the window starts after FROM, so a
+        // range that does not begin a query and shows no FROM yet may already be in the FROM clause: its JOINs count.
+        var mayStartInFrom = start < end && !StartsQuery(tokens[start]);
         var i = start;
         // Inside "JOIN (b JOIN c ...)" the scope starts at b. Its left operand is local to this group.
         if (start < end && StartsJoinedGroup(tokens, start))
@@ -124,16 +127,30 @@ internal static class TableSources
                 continue;
             }
 
+            if (token.IsPunctuation(')'))
+            {
+                // The range starts inside a derived table that ends here: its tables are not visible after it.
+                result.Clear();
+                inFrom = false;
+                mayStartInFrom = true;
+                pendingJoins = 0;
+                i++;
+                continue;
+            }
+
             if (StartsFromClause(tokens, i, start))
             {
                 inFrom = true;
+                mayStartInFrom = false;
                 pendingJoins = 0;
                 i = ParseTableSource(tokens, i + 1, end, joined: false, ++group, hasPendingJoin: false, result);
                 continue;
             }
 
-            if (inFrom && token.IsWord("JOIN"))
+            if ((inFrom || mayStartInFrom) && token.IsWord("JOIN"))
             {
+                inFrom = true;
+                mayStartInFrom = false;
                 var crossJoin = IsCrossJoin(tokens, i + 1);
                 i = ParseTableSource(tokens, i + 1, end, joined: true, group, pendingJoins > 0, result);
                 if (!crossJoin)
@@ -211,6 +228,8 @@ internal static class TableSources
 
         return false;
     }
+
+    private static bool StartsQuery(SqlToken token) => token.IsWord("SELECT") || token.IsWord("UPDATE") || token.IsWord("DELETE");
 
     private static bool StartsFromClause(IReadOnlyList<SqlToken> tokens, int i, int start) =>
         tokens[i].IsWord("FROM") && (i == start || !tokens[i - 1].IsWord("DISTINCT"));

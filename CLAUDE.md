@@ -199,6 +199,9 @@ The editor must stay as fast as SSMS without the extension. Every change to edit
   a SELECT item. `SoftSelect` where the word may be an alias (and then at least 2 letters); the item manager also
   soft-selects a keyword typed in full, so Enter stays a new line. Needs no connection or schema. Setting
   `ClauseKeywords`. Measured 0.08 ms per key for the whole analyzer on a full window.
+- The window may start after FROM in a long query. `TableSources.Collect` therefore accepts a JOIN without a FROM when
+  the range does not begin with SELECT / UPDATE / DELETE, and starts over at an unmatched `)` (the window began inside a
+  derived table). Keep both when changing it; `JoinsStillCountWhenFromIsBeforeTheWindow` covers it.
 - SSM-53: every non-empty list gets a "No suggestions" item last (`PlaceholderProperty`, InsertText = the span's own
   text). The item manager never matches it; it shows it alone, soft-selected, only when nothing matches and the
   update's trigger is Invoke / InvokeAndCommitIfUnique (Ctrl+J / Ctrl+Space). `SqlCompletionCommitManager` handles
