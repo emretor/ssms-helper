@@ -2,12 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using Microsoft.VisualStudio.Language.Intellisense;
 using Microsoft.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.Text;
+using Microsoft.VisualStudio.Text.Adornments;
 using Microsoft.VisualStudio.Text.Editor;
-using Microsoft.VisualStudio.Text.Formatting;
 
 namespace SsmsHelper.Editor;
 
@@ -23,12 +23,15 @@ internal sealed class SuggestionPopup
     public const int PageSize = 8;
 
     private readonly IWpfTextView _view;
-    private readonly Popup _popup;
+    private readonly ISpaceReservationManager _manager;
+    private readonly Border _border;
     private readonly ListBox _list;
+    private ISpaceReservationAgent? _agent;
 
     public SuggestionPopup(IWpfTextView view)
     {
         _view = view;
+        _manager = view.GetSpaceReservationManager(IntellisenseSpaceReservationManagerNames.CompletionSpaceReservationManagerName);
 
         _list = new ListBox
         {
@@ -43,24 +46,17 @@ internal sealed class SuggestionPopup
         _list.SetResourceReference(Control.ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         _list.MouseDoubleClick += (_, _) => ItemChosen?.Invoke(this, EventArgs.Empty);
 
-        var border = new Border { BorderThickness = new Thickness(1), Child = _list };
-        border.SetResourceReference(Border.BorderBrushProperty, EnvironmentColors.ToolWindowBorderBrushKey);
-
-        _popup = new Popup
-        {
-            Child = border,
-            Placement = PlacementMode.Relative,
-            PlacementTarget = view.VisualElement,
-            StaysOpen = true,
-            Focusable = false,
-            AllowsTransparency = false,
-        };
+        _border = new Border { BorderThickness = new Thickness(1), Child = _list, Focusable = false };
+        _border.SetResourceReference(Border.BorderBrushProperty, EnvironmentColors.ToolWindowBorderBrushKey);
     }
 
     /// <summary>Raised when the user double-clicks an item.</summary>
     public event EventHandler? ItemChosen;
 
-    public bool IsOpen => _popup.IsOpen;
+    /// <summary>Raised when the editor removes the popup, for example when its anchor scrolls out of view.</summary>
+    public event EventHandler? Closed;
+
+    public bool IsOpen => _agent is not null;
 
     public SuggestionItem? Selected => (_list.SelectedItem as ListBoxItem)?.Tag as SuggestionItem;
 
@@ -89,29 +85,41 @@ internal sealed class SuggestionPopup
         _list.ScrollIntoView(_list.SelectedItem);
     }
 
-    /// <summary>Opens or moves the popup under <paramref name="anchor"/>. Returns false if it is not visible.</summary>
-    public bool Show(SnapshotPoint anchor)
+    /// <summary>Opens the popup under the span, using the same placement rules as IntelliSense.</summary>
+    public void Show(SnapshotSpan anchor)
     {
-        if (_view.IsClosed || _view.TextViewLines is null)
-        {
-            return false;
-        }
-
-        var line = _view.TextViewLines.GetTextViewLineContainingBufferPosition(anchor);
-        if (line is null || line.VisibilityState == VisibilityState.Unattached || line.VisibilityState == VisibilityState.Hidden)
-        {
-            return false;
-        }
-
-        var bounds = line.GetCharacterBounds(anchor);
-        var zoom = _view.ZoomLevel / 100.0;
-        _popup.HorizontalOffset = (bounds.Left - _view.ViewportLeft) * zoom;
-        _popup.VerticalOffset = (bounds.Bottom - _view.ViewportTop) * zoom;
-        _popup.IsOpen = true;
-        return true;
+        Hide();
+        var trackingSpan = anchor.Snapshot.CreateTrackingSpan(anchor.Span, SpanTrackingMode.EdgeNegative);
+        _agent = _manager.CreatePopupAgent(trackingSpan, PopupStyles.None, _border);
+        _manager.AgentChanged += OnAgentChanged;
+        _manager.AddAgent(_agent);
     }
 
-    public void Hide() => _popup.IsOpen = false;
+    public void Hide()
+    {
+        if (_agent is not { } agent)
+        {
+            return;
+        }
+
+        ClearAgent();
+        _manager.RemoveAgent(agent);
+    }
+
+    private void OnAgentChanged(object? sender, SpaceReservationAgentChangedEventArgs args)
+    {
+        if (_agent is not null && args.OldAgent == _agent)
+        {
+            ClearAgent();
+            Closed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void ClearAgent()
+    {
+        _manager.AgentChanged -= OnAgentChanged;
+        _agent = null;
+    }
 
     private (FontFamily Family, double Size) EditorFont()
     {

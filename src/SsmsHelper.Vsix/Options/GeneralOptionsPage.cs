@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
 using SsmsHelper.Core.Settings;
 
 namespace SsmsHelper.Options;
@@ -20,6 +21,30 @@ public sealed class GeneralOptionsPage : DialogPage
     public bool CompletionList { get; set; } = true;
 
     [Category(Helpers)]
+    [DisplayName("Automatically generate table aliases")]
+    [Description("Add a unique alias when you pick a table or view in FROM or JOIN. Needs the SSMS Helper completion list.")]
+    [DefaultValue(false)]
+    public bool AutoTableAliases { get; set; }
+
+    [Category(Helpers)]
+    [DisplayName("Automatically insert table hints")]
+    [Description("Add the default table hints when you pick an eligible table or view in a SELECT query. Needs the SSMS Helper completion list.")]
+    [DefaultValue(false)]
+    public bool AutoTableHints { get; set; }
+
+    [Category(Helpers)]
+    [DisplayName("Default table hints")]
+    [Description("Comma-separated table hint keywords, such as NOLOCK, NOWAIT. Leave blank to insert no hints. NOLOCK permits dirty and potentially inconsistent reads.")]
+    [DefaultValue(HelperSettings.DefaultTableHintList)]
+    public string DefaultTableHints { get; set; } = HelperSettings.DefaultTableHintList;
+
+    [Category(Helpers)]
+    [DisplayName("Automatically insert unambiguous JOIN conditions")]
+    [Description("When a JOIN table or view gets an automatic alias, insert ON if exactly one distinct foreign-key condition matches.")]
+    [DefaultValue(false)]
+    public bool AutoInsertJoinConditions { get; set; }
+
+    [Category(Helpers)]
     [DisplayName("Keyword list for the next clause")]
     [Description("Typing a word where a keyword comes next lists the keywords: gr gives GROUP BY after a table, or gives OR / ORDER BY after a condition, li gives LIKE after a column. Needs the completion list.")]
     [DefaultValue(true)]
@@ -33,7 +58,7 @@ public sealed class GeneralOptionsPage : DialogPage
 
     [Category(Helpers)]
     [DisplayName("JOIN list opens automatically")]
-    [Description("Open the list of ON conditions after \"JOIN table alias \" and after \"ON \". The Suggest Join command works either way.")]
+    [Description("Open the list of ON conditions after a JOIN alias, table hints or ON. The Suggest Join command works either way.")]
     [DefaultValue(true)]
     public bool JoinAutoOpen { get; set; } = true;
 
@@ -102,6 +127,10 @@ public sealed class GeneralOptionsPage : DialogPage
         ThreadHelper.ThrowIfNotOnUIThread();
         var settings = SettingsStore.Current;
         CompletionList = settings.CompletionList;
+        AutoTableAliases = settings.AutoTableAliases;
+        AutoTableHints = settings.AutoTableHints;
+        DefaultTableHints = settings.DefaultTableHints;
+        AutoInsertJoinConditions = settings.AutoInsertJoinConditions;
         Snippets = settings.Snippets;
         JoinAutoOpen = settings.JoinAutoOpen;
         InsertHelper = settings.InsertHelper;
@@ -117,12 +146,33 @@ public sealed class GeneralOptionsPage : DialogPage
         SchemaCacheMinutes = settings.SchemaCacheMinutes;
     }
 
+    protected override void OnApply(PageApplyEventArgs e)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!TableHints.TryNormalize(DefaultTableHints, out var hints))
+        {
+            e.ApplyBehavior = ApplyKind.Cancel;
+            VsShellUtilities.ShowMessageBox(ServiceProvider.GlobalProvider,
+                "Enter supported table hint keywords separated by commas, such as NOLOCK, NOWAIT. Remove duplicates, conflicting hints and arguments, or leave the field blank.",
+                "SSMS Helper", OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK,
+                OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+            return;
+        }
+
+        DefaultTableHints = hints;
+        base.OnApply(e);
+    }
+
     public override void SaveSettingsToStorage()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         SettingsStore.Save(new HelperSettings
         {
             CompletionList = CompletionList,
+            AutoTableAliases = AutoTableAliases,
+            AutoTableHints = AutoTableHints,
+            DefaultTableHints = DefaultTableHints,
+            AutoInsertJoinConditions = AutoInsertJoinConditions,
             Snippets = Snippets,
             JoinAutoOpen = JoinAutoOpen,
             InsertHelper = InsertHelper,

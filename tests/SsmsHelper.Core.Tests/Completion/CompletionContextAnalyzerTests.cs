@@ -33,11 +33,45 @@ public class CompletionContextAnalyzerTests
     }
 
     [Theory]
+    [InlineData("SELECT * FROM\ndbo.SalesOrders so,", "")]
+    [InlineData("SELECT * FROM\ndbo.SalesOrders so, ", "salesorderli")]
+    [InlineData("SELECT * FROM dbo.SalesOrders so, ", "dbo.SalesOrderLi")]
+    [InlineData("SELECT * FROM dbo.Orders o JOIN dbo.Customers c ON o.CustomerId = c.Id, ", "dbo.")]
+    [InlineData("SELECT * FROM dbo.Orders WITH (NOLOCK), ", "cust")]
+    [InlineData("SELECT * FROM (SELECT * FROM dbo.Orders o, ", "cust")]
+    [InlineData("SELECT * FROM dbo.SalesOrders so, JOIN (SELECT * FROM ", "dbo.salesor")]
+    public void Objects_AfterFromListSeparator(string prefix, string partial)
+    {
+        Assert.Equal(CompletionContext.Of(CompletionKind.Objects, prefix.Length), Analyze(prefix + partial + "|"));
+    }
+
+    [Theory]
+    [InlineData("SELECT OrderId, Cu| FROM dbo.Orders")]
+    [InlineData("SELECT * FROM dbo.Orders ORDER BY OrderId, Cu|")]
+    [InlineData("SELECT * FROM dbo.Orders WHERE OrderId IN (1, Cu|)")]
+    [InlineData("SELECT TRIM('X' FROM Name, |) FROM dbo.Orders")]
+    [InlineData("SELECT * FROM dbo.Orders o JOIN dbo.Customers c ON COALESCE(o.CustomerId, Cu|) = c.Id")]
+    [InlineData("DELETE FROM dbo.Orders OUTPUT deleted.OrderId, Cu|")]
+    public void CommasOutsideFromDoNotStartObjectCompletion(string text)
+    {
+        Assert.NotEqual(CompletionKind.Objects, Analyze(text)?.Kind);
+    }
+
+    [Theory]
     [InlineData("EXEC |", 5)]
     [InlineData("EXECUTE dbo.Get|", 8)]
     public void Procedures(string text, int replaceStart)
     {
         Assert.Equal(CompletionContext.Of(CompletionKind.Procedures, replaceStart), Analyze(text));
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM OtherDb.dbo.|")]
+    [InlineData("SELECT * FROM [OtherDb].[dbo].[Ord|")]
+    [InlineData("EXEC OtherDb.dbo.Get|")]
+    public void OtherDatabaseObjectNamesAreLeftToNativeCompletion(string text)
+    {
+        Assert.Null(Analyze(text));
     }
 
     [Theory]
@@ -340,6 +374,57 @@ public class CompletionContextAnalyzerTests
     }
 
     [Fact]
+    public void JoinConditionsAfterTableHints()
+    {
+        const string query = "SELECT * FROM dbo.Games g WITH (NOLOCK) JOIN dbo.GameRecords gr WITH (NOLOCK) |";
+        var context = Analyze(query);
+
+        Assert.NotNull(context);
+        Assert.Equal(CompletionKind.JoinConditions, context.Kind);
+        Assert.Equal(query.IndexOf('|'), context.ReplaceStart);
+        Assert.Equal("dbo.GameRecords gr, dbo.Games g", Tables(context));
+        Assert.Equal("ON ", context.Join!.Prefix);
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK) |", "dbo.Orders o, dbo.Customers c")]
+    [InlineData("FROM A a JOIN B WITH (NOLOCK) |", "B, A a")]
+    [InlineData("FROM A a JOIN B AS [b] WITH (NOLOCK, NOWAIT)  |", "B [b], A a")]
+    [InlineData("FROM A a JOIN B b (NOLOCK) |", "B b, A a")]
+    [InlineData("FROM A a JOIN B b\nWITH /* hint */ (\nINDEX (ix, iy), ROWLOCK\n)\t |", "B b, A a")]
+    [InlineData("FROM A a JOIN B b WITH (FORCESEEK (ix (Id, Code))) /* done */ |", "B b, A a")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK) |\nLEFT JOIN C c ON c.Id = a.Id", "B b, A a")]
+    [InlineData("FROM X x JOIN (A a JOIN B b |) ON x.Id = b.Id", "B b, A a")]
+    [InlineData("FROM A FOR SYSTEM_TIME AS OF @d a JOIN B b |", "B b, A a")]
+    [InlineData("FROM A a JOIN dbo.B FOR SYSTEM_TIME AS OF @d b |", "dbo.B b, A a")]
+    [InlineData("FROM A a JOIN dbo.B FOR SYSTEM_TIME CONTAINED IN (@lo, @hi) AS b WITH (NOLOCK) |", "dbo.B b, A a")]
+    public void JoinListUsesOnlyTheCurrentOperands(string marked, string expected)
+    {
+        var context = Analyze(marked);
+
+        Assert.NotNull(context);
+        Assert.Equal(CompletionKind.JoinConditions, context.Kind);
+        Assert.Equal(expected, Tables(context));
+        Assert.Equal("ON ", context.Join!.Prefix);
+        Assert.Equal(marked.IndexOf('|'), context.ReplaceStart);
+    }
+
+    [Theory]
+    [InlineData("FROM A a JOIN B b WITH ( |")]
+    [InlineData("FROM A a JOIN B b WITH (INDEX (ix, iy) |")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK, |")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK) | /* keep */ ON a.Id = b.Id")]
+    [InlineData("FROM A a JOIN B b WITH (NOLOCK) | JOIN C c ON c.Id = b.Id ON a.Id = b.Id")]
+    [InlineData("FROM A a JOIN B b ON COALESCE(a.Id, 0) |")]
+    [InlineData("FROM A a JOIN dbo.F(@n) |")]
+    [InlineData("FROM A a CROSS JOIN B b WITH (NOLOCK) |")]
+    [InlineData("FROM A a WITH (NOLOCK) |")]
+    public void NoJoinListInsideHintsOrAfterUnrelatedGroups(string marked)
+    {
+        Assert.NotEqual(CompletionKind.JoinConditions, Analyze(marked)?.Kind);
+    }
+
+    [Fact]
     public void JoinConditions_JoinedTableFirst_ThenTheNearestEarlierOnes()
     {
         var context = Analyze("SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON o.CustomerId = c.CustomerId JOIN dbo.OrderLines l ON |")!;
@@ -352,7 +437,8 @@ public class CompletionContextAnalyzerTests
     [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o|")]          // typing the alias
     [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON|")]       // no space yet
     [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o ON o.CustomerId |")]
-    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK) |")]
+    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK |")]
+    [InlineData("SELECT * FROM dbo.Customers c JOIN dbo.Orders o WITH (NOLOCK)|")] // no space yet
     [InlineData("SELECT * FROM dbo.Customers c |")]                          // no JOIN
     public void JoinConditions_NotHere(string text)
     {

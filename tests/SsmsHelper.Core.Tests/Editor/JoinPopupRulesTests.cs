@@ -81,39 +81,37 @@ public class JoinPopupRulesTests
         Assert.False(JoinPopupRules.ListOpensOnTyping(null));
     }
 
+    [Theory]
+    [InlineData("JOIN dbo.GameRecords gr WITH (NOLOCK) ")]
+    [InlineData("JOIN dbo.GameRecords WITH (NOLOCK) ")]
+    public void SpaceAfterTableHintsOpensJoinSuggestions(string header)
+    {
+        var context = Analyze("SELECT * FROM dbo.Games g WITH (NOLOCK) " + header + "|");
+
+        Assert.True(JoinPopupRules.MayEndJoinHeader(header));
+        Assert.True(JoinPopupRules.ShouldAutoOpen(context));
+        Assert.True(JoinPopupRules.ListOpensOnTyping(context));
+    }
+
     [Fact]
     public void ShouldAutoOpen_NoContext()
     {
         Assert.False(JoinPopupRules.ShouldAutoOpen(null));
     }
 
-    [Fact]
-    public void KeepsOpen_WhileTypingTheSameCondition()
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("o.Cu", true)]
+    [InlineData("o.", true)]
+    [InlineData("o.[Customer Name", true)]
+    [InlineData(" o", false)]
+    [InlineData("o ", false)]
+    [InlineData("o.\nc", false)]
+    [InlineData("o.Id = c.Id", false)]
+    [InlineData("/* comment */o", false)]
+    public void Refilter_RequiresAnUninterruptedName(string text, bool expected)
     {
-        var opened = Analyze("FROM Customers c JOIN Orders o ON |");
-        var typing = Analyze("FROM Customers c JOIN Orders o ON o.Cu|");
-
-        // Opening "ON |" and typing "o.Cu" share the replace start, so the popup refilters.
-        Assert.True(JoinPopupRules.KeepsOpen(typing, opened));
-    }
-
-    [Fact]
-    public void KeepsOpen_FalseWhenTheContextKindChanges()
-    {
-        var opened = Analyze("FROM Customers c JOIN Orders o |");
-        var typedOn = Analyze("FROM Customers c JOIN Orders o ON|");
-
-        Assert.False(JoinPopupRules.KeepsOpen(typedOn, opened));
-    }
-
-    [Fact]
-    public void KeepsOpen_FalseWhenTheCaretLeftTheJoin()
-    {
-        var opened = Analyze("FROM Customers c JOIN Orders o ON |");
-
-        Assert.False(JoinPopupRules.KeepsOpen(Analyze("FROM Customers c JOIN Orders o ON o.CustomerId = c.CustomerId |"), opened));
-        Assert.False(JoinPopupRules.KeepsOpen(null, opened));
-        Assert.False(JoinPopupRules.KeepsOpen(opened, null));
+        Assert.Equal(expected, JoinPopupRules.IsFilterText(text));
     }
 
     [Fact]

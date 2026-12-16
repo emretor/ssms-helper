@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SsmsHelper.Core.Joins;
+using SsmsHelper.Core.Parsing;
 
 namespace SsmsHelper.Core.Editor;
 
@@ -53,24 +54,33 @@ public static class JoinPopupRules
     }
 
     /// <summary>
-    /// Opens on its own after "ON " with nothing typed yet, or after "JOIN table alias ". Not after a bare
+    /// Opens on its own after "ON " with nothing typed yet, or after a JOIN alias or hint list. Not after a bare
     /// "JOIN table ": the user is most likely about to type an alias.
     /// </summary>
     public static bool ShouldAutoOpen(JoinContext? context) =>
-        context is { Kind: JoinContextKind.AfterOn, FilterText.Length: 0 } ||
-        context is { Kind: JoinContextKind.AfterJoinTarget, Target.AliasText: not null };
+        context is { Kind: JoinContextKind.AfterOn, FilterText.Length: 0 } || EndsJoinTarget(context);
 
     /// <summary>
     /// The completion list's JOIN conditions open on typing after "ON" (a space or the first letters of a condition)
-    /// and after "JOIN table alias ". Not after a bare "JOIN table ", as <see cref="ShouldAutoOpen"/>.
+    /// and after a JOIN alias or hint list. Not after a bare "JOIN table ", as <see cref="ShouldAutoOpen"/>.
     /// </summary>
     public static bool ListOpensOnTyping(JoinContext? context) =>
-        context is { Kind: JoinContextKind.AfterOn } ||
-        context is { Kind: JoinContextKind.AfterJoinTarget, Target.AliasText: not null };
+        context is { Kind: JoinContextKind.AfterOn } || EndsJoinTarget(context);
 
-    /// <summary>The popup stays open while the caret is still in the same ON condition it was opened for.</summary>
-    public static bool KeepsOpen(JoinContext? current, JoinContext? opened) =>
-        current is not null && opened is not null && current.Kind == opened.Kind && current.ReplaceStart == opened.ReplaceStart;
+    private static bool EndsJoinTarget(JoinContext? context) =>
+        context is { Kind: JoinContextKind.AfterJoinTarget } && (context.Target.AliasText is not null || context.HasTableHints);
+
+    /// <summary>Whether the edited condition is still the contiguous name the popup can complete.</summary>
+    public static bool IsFilterText(string text)
+    {
+        if (text.Length == 0)
+        {
+            return true;
+        }
+
+        var tokens = SqlTokenizer.Tokenize(text);
+        return tokens.Count > 0 && tokens[0].Start == 0 && JoinContextAnalyzer.IsPartialName(tokens, text.Length);
+    }
 
     /// <summary>Suggestions whose condition contains the typed text, ignoring case; all of them when nothing is typed.</summary>
     public static IReadOnlyList<JoinSuggestion> Filter(IReadOnlyList<JoinSuggestion> suggestions, string filter) =>

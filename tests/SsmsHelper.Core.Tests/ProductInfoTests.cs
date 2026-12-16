@@ -7,7 +7,7 @@ public class ProductInfoTests
     [Fact]
     public void Version_IsTheBuildVersion_WithoutSourceLinkSuffix()
     {
-        Assert.Equal("0.13.30", ProductInfo.Version);
+        Assert.Equal("0.13.38", ProductInfo.Version);
     }
 
     [Fact]

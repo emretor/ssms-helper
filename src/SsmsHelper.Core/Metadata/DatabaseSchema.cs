@@ -10,6 +10,7 @@ public sealed class DatabaseSchema
     private readonly Dictionary<TableName, TableInfo> _tables;
     private readonly Dictionary<TableName, List<ForeignKeyInfo>> _foreignKeysByTable;
     private readonly Dictionary<TableName, ProcedureInfo> _procedures;
+    private readonly HashSet<TableName> _tableNameCollisions = new();
 
     public DatabaseSchema(
         IEnumerable<TableInfo> tables, IEnumerable<ForeignKeyInfo> foreignKeys, DateTimeOffset loadedAt, IEnumerable<ProcedureInfo>? procedures = null,
@@ -19,6 +20,13 @@ public sealed class DatabaseSchema
         _tables = new Dictionary<TableName, TableInfo>();
         foreach (var table in tables)
         {
+            if (_tables.TryGetValue(table.Name, out var existing) &&
+                (!string.Equals(existing.Name.Schema, table.Name.Schema, StringComparison.Ordinal) ||
+                 !string.Equals(existing.Name.Name, table.Name.Name, StringComparison.Ordinal)))
+            {
+                _tableNameCollisions.Add(table.Name);
+            }
+
             _tables[table.Name] = table;
         }
 
@@ -45,6 +53,10 @@ public sealed class DatabaseSchema
     public DateTimeOffset LoadedAt { get; }
 
     public IReadOnlyCollection<TableInfo> Tables => _tables.Values;
+
+    internal bool HasTableNameCollisions => _tableNameCollisions.Count > 0;
+
+    internal bool IsTableNameCollision(TableName name) => _tableNameCollisions.Contains(name);
 
     public IReadOnlyList<ForeignKeyInfo> ForeignKeys { get; }
 
@@ -94,10 +106,21 @@ public sealed class DatabaseSchema
 
     /// <summary>Foreign keys linking the two tables, in either direction.</summary>
     public IReadOnlyList<ForeignKeyInfo> ForeignKeysBetween(TableName a, TableName b) =>
-        ForeignKeysOf(a)
-            .Where(fk => (fk.Table.Equals(a) && fk.ReferencedTable.Equals(b)) ||
-                         (fk.Table.Equals(b) && fk.ReferencedTable.Equals(a)))
-            .ToList();
+        EnumerateForeignKeysBetween(a, b).ToList();
+
+    internal IEnumerable<ForeignKeyInfo> EnumerateForeignKeysBetween(TableName a, TableName b)
+    {
+        var keys = ForeignKeysOf(a);
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var fk = keys[i];
+            if ((fk.Table.Equals(a) && fk.ReferencedTable.Equals(b)) ||
+                (fk.Table.Equals(b) && fk.ReferencedTable.Equals(a)))
+            {
+                yield return fk;
+            }
+        }
+    }
 
     private void Index(TableName table, ForeignKeyInfo fk)
     {

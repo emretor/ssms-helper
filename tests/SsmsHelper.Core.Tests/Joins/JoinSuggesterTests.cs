@@ -19,6 +19,58 @@ public class JoinSuggesterTests
         (await Suggest(marked, sample)).Select(s => s.Condition).ToArray();
 
     [Fact]
+    public async Task ForeignKeyUsesTheJoinedGroupsOwnAlias()
+    {
+        var sample = new SampleSchema()
+            .Object(1, "dbo", "Players").Column(1, 1, "Id")
+            .Object(2, "dbo", "GameRecords").Column(2, 1, "PlayerId")
+            .Object(3, "dbo", "Games").Column(3, 1, "PlayerId")
+            .ForeignKey(10, "FK_Records_Players", 2, 1, ("PlayerId", "Id"))
+            .ForeignKey(11, "FK_Games_Players", 3, 1, ("PlayerId", "Id"));
+
+        Assert.Equal(new[] { "p.Id = gr.PlayerId" }, await Conditions(
+            "SELECT * FROM dbo.Games g LEFT JOIN (dbo.GameRecords gr INNER JOIN dbo.Players p |", sample));
+    }
+
+    [Fact]
+    public async Task ForeignKeyUsesTheTemporalTableAlias()
+    {
+        var sample = new SampleSchema()
+            .Object(1, "dbo", "Players").Column(1, 1, "Id")
+            .Object(2, "dbo", "Ratings").Column(2, 1, "PlayerId")
+            .ForeignKey(10, "FK_Ratings_Players", 2, 1, ("PlayerId", "Id"));
+
+        Assert.Equal(new[] { "p.Id = r.PlayerId" }, await Conditions(
+            "SELECT * FROM dbo.Ratings FOR SYSTEM_TIME AS OF '2026-12-01' r JOIN dbo.Players p |", sample));
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM dbo.Games g\nJOIN dbo.GameRecords gr |\nLEFT JOIN dbo.Matches m ON m.GameId = g.Id")]
+    [InlineData("SELECT * FROM dbo.Games g WITH (NOLOCK) JOIN dbo.GameRecords gr WITH (NOLOCK) |")]
+    public async Task ForeignKeyForNewOrHintedJoin(string marked)
+    {
+        var sample = new SampleSchema()
+            .Object(1, "dbo", "Games").Column(1, 1, "Id")
+            .Object(2, "dbo", "GameRecords").Column(2, 1, "GameId")
+            .ForeignKey(10, "FK_Records_Games", 2, 1, ("GameId", "Id"));
+
+        var suggestion = Assert.Single(await Suggest(marked, sample));
+        Assert.Equal(JoinSuggestionKind.ForeignKey, suggestion.Kind);
+        Assert.Equal("gr.GameId = g.Id", suggestion.Condition);
+    }
+
+    [Fact]
+    public async Task ManualJoinDirectlyAfterHintsInsertsOneOn()
+    {
+        const string text = "FROM dbo.Customers c JOIN dbo.Orders o WITH (INDEX(ix, iy))";
+        var context = JoinContextAnalyzer.Analyze(text, text.Length);
+        Assert.NotNull(context);
+        var suggestion = Assert.Single(JoinSuggester.Suggest(context, await SampleSchema.Shop().LoadAsync()));
+        Assert.Equal(text.Length, context.ReplaceStart);
+        Assert.Equal(" ON o.CustomerId = c.CustomerId", context.Prefix + suggestion.Condition);
+    }
+
+    [Fact]
     public async Task ChildJoinedToParent()
     {
         var suggestions = await Suggest("FROM dbo.Customers c JOIN dbo.Orders o ON |");
@@ -60,6 +112,14 @@ public class JoinSuggesterTests
     }
 
     [Fact]
+    public async Task CaseDistinctAliases_ArePreservedAsSeparateForeignKeySuggestions()
+    {
+        Assert.Equal(
+            new[] { "o.CustomerId = C.CustomerId", "o.CustomerId = c.CustomerId" },
+            await Conditions("FROM Customers c CROSS JOIN Customers C JOIN Orders o ON |"));
+    }
+
+    [Fact]
     public async Task NearestTable_ComesFirst()
     {
         Assert.Equal(
@@ -74,13 +134,14 @@ public class JoinSuggesterTests
     }
 
     [Fact]
-    public async Task SameTableNameInTwoSchemas_UsesFullNames()
+    public async Task SameExposedNameInTwoSchemasRequiresAnAlias()
     {
         var sample = SampleSchema.Shop().Column(7, 2, "Region", "nvarchar");
 
+        Assert.Empty(await Conditions("FROM sales.Customers JOIN dbo.Customers ON |", sample));
         Assert.Equal(
-            new[] { "dbo.Customers.CustomerId = sales.Customers.CustomerId" },
-            await Conditions("FROM sales.Customers JOIN dbo.Customers ON |", sample));
+            new[] { "Customers.CustomerId = archived.CustomerId" },
+            await Conditions("FROM sales.Customers AS archived JOIN dbo.Customers ON |", sample));
     }
 
     [Fact]
