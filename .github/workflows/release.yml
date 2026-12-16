@@ -1,0 +1,147 @@
+# The Release button: Actions > Release > Run workflow. Checks the version, runs all tests (also against SQL Server),
+# builds both packages and creates release v<version> with them. Nothing is tagged or published unless every job passes.
+# "Dry run" does everything except publishing and works on any branch. Only people with write access can run it.
+name: Release
+
+on:
+  push: # TEMPORARY test trigger, removed before merge
+    branches: [chore/release-button]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run (check, test and build, but publish nothing)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Releases come from main
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run the release from main, or tick Dry run."
+          exit 1
+      - uses: actions/checkout@v7
+      - name: Version is the same everywhere and not released yet
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = ./scripts/check-version.ps1
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "Version $version" >> $env:GITHUB_STEP_SUMMARY
+
+  test:
+    name: Tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test --project tests/SsmsHelper.Core.Tests -c Release
+
+  test-sql:
+    name: Tests with SQL Server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          # A throwaway server that exists only inside this job.
+          MSSQL_SA_PASSWORD: Throwaway-CI-Only-1
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Throwaway-CI-Only-1 -Q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test --project tests/SsmsHelper.Core.Tests -c Release
+        env:
+          SSMSHELPER_TEST_SQLSERVER: Server=localhost;User Id=sa;Password=Throwaway-CI-Only-1;TrustServerCertificate=true
+
+  build:
+    name: Build
+    needs: check
+    uses: ./.github/workflows/build-vsix.yml
+
+  verify:
+    name: Verify packages
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '*.vsix'
+          path: dist
+          merge-multiple: true
+      - name: Both packages are there and have the right version
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          foreach ($name in 'SsmsHelper.vsix', 'SsmsHelper.Ssms21.vsix') {
+              $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $PWD "dist/$name"))
+              try {
+                  $reader = [IO.StreamReader]::new($zip.GetEntry('extension.vsixmanifest').Open())
+                  $manifest = $reader.ReadToEnd()
+                  $reader.Dispose()
+              }
+              finally { $zip.Dispose() }
+              if ($manifest -notmatch "Version=`"$([regex]::Escape($env:VERSION))`"") { throw "$name is not version $env:VERSION." }
+              "$name is $env:VERSION"
+          }
+
+  publish:
+    name: Publish
+    needs: [check, test, test-sql, build, verify]
+    # The event check matters: without inputs, "!inputs.dry_run" would be true.
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '*.vsix'
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cat > notes.md <<'NOTES'
+          **Download** `SsmsHelper.vsix` for SSMS 22 or `SsmsHelper.Ssms21.vsix` for SSMS 21, close SSMS and double-click it.
+          With both SSMS versions installed, install `SsmsHelper.vsix` first. See [Install](https://github.com/emretor/ssms-helper#install)
+          and [what every feature does](https://github.com/emretor/ssms-helper/blob/main/docs/FEATURES.md).
+          NOTES
+          gh release create "v$VERSION" dist/SsmsHelper.vsix dist/SsmsHelper.Ssms21.vsix \
+            --target "$GITHUB_SHA" --title "SSMS Helper $VERSION" --notes-file notes.md --generate-notes
+          echo "Released [v$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION)" >> "$GITHUB_STEP_SUMMARY"

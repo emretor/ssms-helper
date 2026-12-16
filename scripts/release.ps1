@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Builds both VSIX packages from main and publishes them as a GitHub release.
+    Backup for the Release workflow: builds both VSIX packages from main here and publishes them as a GitHub release.
 
 .DESCRIPTION
-    The packages compile against SSMS's own assemblies, so they are built here, on a machine with SSMS 22 and 21
-    installed, not on GitHub. Steps: check main is clean and up to date, check the version is the same everywhere
+    Releases normally come from GitHub: Actions > Release > Run workflow (.github/workflows/release.yml). Use this
+    when that does not work. It needs SSMS 22 and 21 installed, because the packages compile against their assemblies.
+    Steps: check main is clean and up to date, check the version is the same everywhere
     and not released yet, build both packages, run the tests, then tag and create the release with both files.
     The release notes list the pull requests merged since the previous release (GitHub generates them).
 
@@ -39,21 +40,8 @@ $head = git rev-parse HEAD
 if ($head -ne (git rev-parse origin/main)) { Fail 'main differs from origin/main; run git pull (or push).' }
 
 Step 'version'
-$version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-if ($version -notmatch '^\d+\.\d+\.\d+$') { Fail "no version found in Directory.Build.props." }
-$places = @{
-    'src/SsmsHelper.Vsix/source.extension.vsixmanifest' = "Version=`"$version`""
-    'src/SsmsHelper.Vsix/SsmsHelperPackage.cs'          = "`"$version`")]"
-    'tests/SsmsHelper.Core.Tests/ProductInfoTests.cs'   = "`"$version`""
-    'docs/FEATURES.md'                                  = "Version $version,"
-}
-foreach ($file in $places.Keys) {
-    if (-not (Select-String -Path $file -SimpleMatch $places[$file] -Quiet)) { Fail "$file does not say $version." }
-}
+try { $version = & (Join-Path $PSScriptRoot 'check-version.ps1') } catch { Fail $_.Exception.Message }
 $tag = "v$version"
-if (git tag --list $tag) { Fail "tag $tag already exists; bump the version in a pull request first." }
-gh release view $tag *> $null
-if ($LASTEXITCODE -eq 0) { Fail "release $tag already exists." }
 Write-Host "   $version"
 
 Step 'build SSMS 22 and SSMS 21 packages'

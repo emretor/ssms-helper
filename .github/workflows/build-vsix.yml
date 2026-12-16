@@ -1,3 +1,5 @@
+# Builds both packages on every branch push, so they can be downloaded from the run and tried in SSMS. SSMS is
+# installed on the runner, because the packages compile against its assemblies. release.yml calls this for a release.
 name: Build VSIX
 
 on:
@@ -5,8 +7,7 @@ on:
     branches:
       - '**'
   workflow_dispatch:
-  release:
-    types: [published]
+  workflow_call:
 
 permissions:
   contents: read
@@ -95,30 +96,3 @@ jobs:
             ${{ env.SSMS_LOG_DIR }}/ssms_*.log
           if-no-files-found: ignore
           retention-days: 3
-
-  publish:
-    name: Publish VSIX packages
-    needs: build
-    if: github.event_name == 'release'
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: write
-
-    steps:
-      - name: Download VSIX packages
-        uses: actions/download-artifact@v8
-        with:
-          pattern: '*.vsix'
-          path: dist
-          merge-multiple: true
-
-      - name: Attach packages to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          gh release upload "$RELEASE_TAG" \
-            dist/SsmsHelper.vsix \
-            dist/SsmsHelper.Ssms21.vsix
