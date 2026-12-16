@@ -1,0 +1,124 @@
+name: Build VSIX
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build SSMS ${{ matrix.ssms }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ssms: 22
+            installer: https://aka.ms/ssms/22/release/vs_SSMS.exe
+            artifact: src/SsmsHelper.Vsix/bin/Release/net48/SsmsHelper.vsix
+
+          - ssms: 21
+            installer: https://download.visualstudio.microsoft.com/download/pr/5967a899-96aa-47e2-a7c5-1b7192f292ee/cb58e449b5f554b28fa66a2a04d7c1bf55073f16242c8eb3b4d63fbfc10de5d0/vs_SSMS.exe
+            artifact: src/SsmsHelper.Vsix/bin/Release/net48/ssms21/SsmsHelper.Ssms21.vsix
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install SSMS
+        run: |
+          $installer = "$env:RUNNER_TEMP\vs_SSMS.exe"
+          $installPath = "C:\SSMS${{ matrix.ssms }}"
+          $ideDir = "$installPath\Common7\IDE"
+
+          "SSMS_LOG_DIR=$env:TEMP" >> $env:GITHUB_ENV
+
+          Invoke-WebRequest `
+            -Uri '${{ matrix.installer }}' `
+            -OutFile $installer
+
+          $process = Start-Process `
+            -FilePath $installer `
+            -ArgumentList @(
+              '--quiet',
+              '--wait',
+              '--norestart',
+              '--installPath', $installPath,
+              '--addProductLang', 'en-US'
+            ) `
+            -Wait -PassThru
+
+          if ($process.ExitCode -notin @(0, 3010)) {
+            throw "SSMS installation failed: $($process.ExitCode)"
+          }
+
+          if (!(Test-Path "$ideDir\SqlWorkbench.Interfaces.dll")) {
+            throw "SSMS assemblies not found in $ideDir"
+          }
+
+          "SSMS_IDE_DIR=$ideDir" >> $env:GITHUB_ENV
+
+      - name: Build VSIX
+        run: >
+          dotnet build src/SsmsHelper.Vsix
+          -c Release
+          -p:SsmsVersion=${{ matrix.ssms }}
+          "-p:SsmsIdeDir=$env:SSMS_IDE_DIR"
+
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v7
+        with:
+          name: SsmsHelper-SSMS${{ matrix.ssms }}
+          path: ${{ matrix.artifact }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload installation logs on failure
+        if: failure() && env.SSMS_LOG_DIR != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: Install-Logs-SSMS${{ matrix.ssms }}
+          path: |
+            ${{ env.SSMS_LOG_DIR }}/dd_*.log
+            ${{ env.SSMS_LOG_DIR }}/ssms_*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+  publish:
+    name: Publish VSIX packages
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download VSIX packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: '*.vsix'
+          path: dist
+          merge-multiple: true
+
+      - name: Attach packages to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            dist/SsmsHelper.vsix \
+            dist/SsmsHelper.Ssms21.vsix
