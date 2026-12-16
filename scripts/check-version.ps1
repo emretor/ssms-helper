@@ -4,7 +4,12 @@
 
 .DESCRIPTION
     Shared by the Release workflow (.github/workflows/release.yml) and release.ps1. Needs git and the GitHub CLI.
+
+.PARAMETER SkipReleased
+    Return nothing, instead of failing, when the version is already released (a merge that did not bump it).
 #>
+param([switch]$SkipReleased)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
@@ -25,14 +30,23 @@ foreach ($file in $places.Keys) {
 }
 
 $tag = "v$version"
-$remoteTag = git -C $root ls-remote --tags origin "refs/tags/$tag"
-if ($LASTEXITCODE -ne 0) { throw 'could not read the tags on GitHub.' }
-if ($remoteTag) { throw "$tag already exists; bump the version in a pull request first." }
-
 Push-Location $root
-try { $releases = gh release list --limit 1000 --json tagName --jq '.[].tagName' }
+try {
+    $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+    if ($LASTEXITCODE -ne 0) { throw 'could not read the tags on GitHub.' }
+    $releases = @(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+    if ($LASTEXITCODE -ne 0) { throw 'could not read the releases on GitHub.' }
+}
 finally { Pop-Location }
-if ($LASTEXITCODE -ne 0) { throw 'could not read the releases on GitHub.' }
-if ($releases -contains $tag) { throw "release $tag already exists; bump the version in a pull request first." }
+
+if ($remoteTag -or $releases -contains $tag) {
+    if ($SkipReleased) { return }
+    throw "$tag is already released; bump the version in a pull request first."
+}
+
+# SSMS refuses to install a lower version over a higher one.
+$latest = $releases | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | ForEach-Object { [version]$_.Substring(1) } |
+    Sort-Object -Descending | Select-Object -First 1
+if ($latest -and [version]$version -lt $latest) { throw "$version is lower than the latest release, $latest." }
 
 $version

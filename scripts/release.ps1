@@ -3,7 +3,7 @@
     Backup for the Release workflow: builds both VSIX packages from main here and publishes them as a GitHub release.
 
 .DESCRIPTION
-    Releases normally come from GitHub: Actions > Release > Run workflow (.github/workflows/release.yml). Use this
+    Releases normally come from GitHub, when a merge brings a new version (.github/workflows/release.yml). Use this
     when that does not work. It needs SSMS 22 and 21 installed, because the packages compile against their assemblies.
     Steps: check main is clean and up to date, check the version is the same everywhere
     and not released yet, build both packages, run the tests, then tag and create the release with both files.

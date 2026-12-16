@@ -1,4 +1,4 @@
-# Builds both packages on every branch push, so they can be downloaded from the run and tried in SSMS. SSMS is
+# Builds both packages on every push to a branch other than main, so they can be downloaded from the run and tried in SSMS. SSMS is
 # installed on the runner, because the packages compile against its assemblies. release.yml calls this for a release.
 name: Build VSIX
 
@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - '**'
+      - '!main' # release.yml builds main when there is a new version
   workflow_dispatch:
   workflow_call:
 

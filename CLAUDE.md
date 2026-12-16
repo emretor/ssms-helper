@@ -63,12 +63,14 @@ lacks; `ResultsGridReader` falls back to the grid's `Tag` (its index there).
 The VSIX Installer will not reinstall the same version, so bump the version for every build the user should install.
 It also refuses a lower version: always go above the highest version the user has installed, including builds from
 abandoned branches (0.7.1 from a dropped branch made 0.6.5 uninstallable; the next build became 0.7.2).
-Releases: the Release workflow (`.github/workflows/release.yml`, Actions > Release > Run workflow on `main`) checks the
-version (`scripts/check-version.ps1`), runs the tests on Windows and against a SQL Server container, builds both packages
-through `build-vsix.yml` and creates release `v<version>`; notes are generated from the merged PRs. `dry_run` publishes
-nothing and works on any branch. Only when the user asks for a release. `scripts/release.ps1` is the local backup. Not
-every PR bumps the version, but a release needs a new one. `build-vsix.yml` also runs on every branch push (SSMS 22
-from the latest installer, SSMS 21 pinned); `ci.yml` runs the Core tests and is the required check.
+Releases are automatic (user decision): merging a PR with a new version to `main` releases it to users. `release.yml`
+checks the version (`scripts/check-version.ps1`), runs the tests on Windows and against a SQL Server container, builds
+both packages through `build-vsix.yml` and creates release `v<version>`; notes are generated from the merged PRs. A merge
+without a bump releases nothing. So bump only when the change should reach users, say in the PR that merging releases it,
+and have it tried in SSMS before the merge. Contributor PRs that bump the version release too. Backups: the workflow's
+Run workflow button (`dry_run` publishes nothing) and `scripts/release.ps1`; use them only when the user asks.
+`build-vsix.yml` runs on pushes to other branches (SSMS 22 from the latest installer, SSMS 21 pinned); `ci.yml` runs the
+Core tests and is the required check.
 The version lives in three places that must match: `Directory.Build.props`, `source.extension.vsixmanifest`,
 and `InstalledProductRegistration` in `SsmsHelperPackage.cs` (plus `ProductInfoTests`).
 
