@@ -1,5 +1,5 @@
 # Runs the Core tests on every pull request and on main. Core has no SSMS references, so this needs no SSMS;
-# the VSIX itself is built locally (it compiles against SSMS's own assemblies).
+# build-vsix.yml builds the packages and release.yml publishes them.
 name: CI
 
 on:

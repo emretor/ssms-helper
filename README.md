@@ -127,16 +127,16 @@ work in SSMS 21.
 
 ### Releasing
 
-Releases are built locally, because the packages compile against SSMS's own assemblies. After the pull request
-that bumps the version is merged:
+**Merging a pull request that bumps the version releases it.** GitHub checks the version, runs the tests, also against
+SQL Server, builds both packages and creates release `v<version>` with them (**Release** workflow). Nothing is published
+if a step fails, or if the version differs between files or is lower than the latest release. A merge that keeps the
+version releases nothing. Release notes list the pull requests merged since the previous release.
 
-```powershell
-.\scripts\release.ps1 -DryRun   # checks, both builds and the tests, publishes nothing
-.\scripts\release.ps1          # the same, then tags v<version> and creates the GitHub release
-```
+Try the change in SSMS before merging: every push to a branch builds both packages (**Build VSIX** workflow), and they
+can be downloaded from the run.
 
-The script stops if `main` is not clean and up to date, the version differs between files, or that version is
-already released. Release notes list the pull requests merged since the previous release.
+If a release fails, run it again with **Actions > Release > Run workflow**. **Dry run** there does everything except
+publishing. `scripts/release.ps1` (`-DryRun` first) does the same on a machine with SSMS 22 and 21.
 
 ### Layout
 
